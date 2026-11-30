@@ -72,7 +72,7 @@ N_STABLE_BLOCKS = 3
 CONVERGE_JOINTS = (0, 1, 2)   # 當停止條件的軸（手腕 B 每批估計雜訊 5～12%，只記錄）
 B_STABLE_FRAC = 0.03          # 最近 N_STABLE_BLOCKS 批 B 的（最大 − 最小）／平均 上限（熱機雜訊 J1 3.0%、J2 1.0%）
 
-TEMP_ABORT_C = None           # 任一軸溫度上限 [°C]，由操作者依手冊與現場決定（11/26 熱機後最高約 40 °C）
+TEMP_ABORT_C = 50.0           # 任一軸溫度上限 [°C]：11/26 熱機後最高約 40 °C，再留 10 °C；只會讓暖機提早停，偏保守。設 None 一律中止
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
