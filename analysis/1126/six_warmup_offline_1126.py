@@ -74,9 +74,9 @@ if __name__ == "__main__":
     print("   熱機後三批 spread  " + "  ".join(f"J{j} {(w[:, j].max() - w[:, j].min()) / w[:, j].mean() * 100:.1f}%" for j in range(6)))
     print("   冷機 → 熱機平均    " + "  ".join(f"J{j} {(Bs[0, j] / w[:, j].mean() - 1) * 100:+.0f}%" for j in range(6)))
 
-    print(f"\n4. 整輪依時間餵給 is_converged（判定軸 {wu.CONVERGE_JOINTS}、門檻 {wu.B_STABLE_FRAC:.0%}，最少時間設 0）")
+    print(f"\n4. 整輪依時間餵給 is_converged（11/30 版：看 B30；判定軸 {wu.CONVERGE_JOINTS}，最少批數設 0）")
     hist = []
     for p, s in zip(runs, sub):
-        hist.append(dict(B=s["B"]))
-        ok, why, sp = wu.is_converged(hist, elapsed_min=99, min_minutes=0)
+        hist.append(s)
+        ok, why, sp = wu.is_converged(hist, min_blocks=0)
         print(f"  {os.path.basename(p)[-10:-6]}  {'完成' if ok else '    '}  {why}")
