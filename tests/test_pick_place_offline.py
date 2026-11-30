@@ -156,6 +156,22 @@ class SimPickPlace(unittest.TestCase):
             self.assertAlmostEqual(r[j]["J_r"] / sim.ROTOR[j], 1.0, delta=0.1, msg=f"J{j} J_r")
         self.assertIn("skip", r[4])
 
+    def test_run_check_ok(self):
+        moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
+        ok, lines = pp.run_check(self.D, moves, poses, self.W)
+        self.assertTrue(ok, "\n".join(lines))
+        self.assertEqual(sum(l.startswith("[OK] J") for l in lines), 4)
+
+    def test_run_check_catches_wrong_pose_and_speed(self):
+        moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
+        D = self.D.copy()
+        D["actual_q_5"] = D["actual_q_5"] + math.radians(1.0)                  # 停留姿態差 1°
+        D["target_qd_0"] = D["target_qd_0"] * 1.05                            # 定速段速度差 5%
+        ok, lines = pp.run_check(D, moves, poses, self.W)
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("[FAIL] J0 定速段") for l in lines))
+        self.assertTrue(any("[FAIL] A 下方停留姿態" in l for l in lines))
+
     def test_summary(self):
         lines = pp.summary_lines(pp.analyze_transfer(self.D, self.W), {}, self.W)
         self.assertTrue(any(l.startswith("J3") and "沒有定速窗口" in l for l in lines))

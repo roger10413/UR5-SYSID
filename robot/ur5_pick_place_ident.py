@@ -394,6 +394,49 @@ def analyze_transfer(csv_path_or_df, windows, joints=range(6), min_segs=3):
     return out
 
 
+def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, pose_tol_deg=0.2, xy_tol_m=0.002):
+    """
+    上機後的動作檢查（QUICK 跑完就看這個決定能不能往 MID、FULL 走），回傳 (ok, lines)：
+    1. 搬運段定速段：每軸、每方向抓到的段數 = 規劃的搬運次數；每段 target_qd 和規劃的定速段速度相差 < qd_rel_tol。
+       （程式靠「target_qd 固定」找定速段；抓不到就表示控制器的 movej 速度曲線不是規劃的梯形。）
+    2. 取放停留姿態：A、B 下方停留時的實際角度和程式 IK 算的下方姿態相差 < pose_tol_deg（控制器選的 IK 解相同）。
+    3. 下降、上升是垂直的：在兩站附近、低於上方高度的樣本，法蘭水平偏移 < xy_tol_m。
+    """
+    D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
+    lines, ok = [], True
+    mj = [m for m in moves if m["kind"] == "movej"]
+    for j in range(6):
+        if windows[j] is None:
+            continue
+        segs = plateau_segments(D, j, windows[j])
+        plan = {d: sorted(abs(m["qd_plateau"][j]) for m in mj if m["d"] == d) for d in (+1, -1)}
+        sgn = 1 if (poses["B_up"][j] - poses["A_up"][j]) > 0 else -1          # A→B 時第 j 軸的轉向
+        got = {d: sorted(abs(s["v"]) for s in segs if s["d"] == d * sgn) for d in (+1, -1)}
+        good = all(len(got[d]) == len(plan[d]) for d in (+1, -1))
+        err = max([abs(g - p) / p for d in (+1, -1) for g, p in zip(got[d], plan[d])] + [0.0]) if good else float("nan")
+        good = good and err < qd_rel_tol
+        ok &= good
+        lines.append(f"[{'OK' if good else 'FAIL'}] J{j} 定速段 A→B {len(got[1])}/{len(plan[1])}、B→A {len(got[-1])}/{len(plan[-1])} 段，"
+                     f"target_qd 與規劃最大相差 {err * 100:.2f}%")
+    Q = np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)])[::step]
+    TQD = np.column_stack([D[f"target_qd_{j}"].to_numpy() for j in range(6)])[::step]
+    P = np.array([six.fk_frames(q)[6][:3, 3] for q in Q])
+    for name in ("A", "B"):
+        up, dn = np.array(flange_pos(poses[name + "_up"])), np.array(flange_pos(poses[name + "_down"]))
+        near = np.linalg.norm(P[:, :2] - up[:2], axis=1) < 0.05
+        low = near & (P[:, 2] < up[2] - 0.005)
+        still = low & (np.abs(TQD).max(axis=1) < 1e-4) & (P[:, 2] < dn[2] + 0.005)
+        if still.sum() == 0:
+            ok = False; lines.append(f"[FAIL] {name} 找不到下方停留的樣本"); continue
+        dq = np.abs(np.degrees(np.median(Q[still], axis=0)) - np.array(poses[name + "_down"])).max()
+        xy = np.linalg.norm(P[low, :2] - up[:2], axis=1).max()
+        g1, g2 = dq < pose_tol_deg, xy < xy_tol_m
+        ok &= bool(g1 and g2)
+        lines.append(f"[{'OK' if g1 else 'FAIL'}] {name} 下方停留姿態和程式 IK 最大相差 {dq:.3f}°（須 < {pose_tol_deg}°）")
+        lines.append(f"[{'OK' if g2 else 'FAIL'}] {name} 下降、上升的法蘭水平偏移最大 {xy * 1000:.2f} mm（須 < {xy_tol_m * 1000:.0f} mm）")
+    return ok, lines
+
+
 LINK_M, LINK_COM, TOOL_COG = six.LINK_M, six.LINK_COM, six.TOOL_COG
 
 
@@ -565,9 +608,12 @@ def main():
 
     print("\n===== 離線分析")
     D = load_csv(csv_path)
+    c_ok, c_lines = run_check(D, moves, poses, windows)
+    print("動作檢查：\n" + "\n".join(c_lines))
+    print("→ 全部 OK 才往下一個階段" if c_ok else "→ [注意] 有 FAIL：先別往下一個階段，把 CSV 帶回來看")
     res_t = analyze_transfer(D, windows)
     res_f = analyze_full_cycle(D, float(PAYLOAD_KG), step=2) if TEST_STAGE != "QUICK" else {}
-    lines = summary_lines(res_t, res_f, windows)
+    lines = ["動作檢查"] + c_lines + [""] + summary_lines(res_t, res_f, windows)
     print("\n".join(lines))
     with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
