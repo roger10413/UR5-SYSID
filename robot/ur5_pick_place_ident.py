@@ -420,6 +420,9 @@ def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, po
                      f"target_qd 與規劃最大相差 {err * 100:.2f}%")
     Q = np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)])[::step]
     TQD = np.column_stack([D[f"target_qd_{j}"].to_numpy() for j in range(6)])[::step]
+    at_a = np.flatnonzero(np.abs(np.degrees(Q) - np.array(poses["A_up"])).max(axis=1) < 0.05)
+    k0 = int(at_a[0]) if len(at_a) else 0                     # 跳過開頭從目前位置慢速移到 A 上方的那段
+    Q, TQD = Q[k0:], TQD[k0:]
     P = np.array([six.fk_frames(q)[6][:3, 3] for q in Q])
     for name in ("A", "B"):
         up, dn = np.array(flange_pos(poses[name + "_up"])), np.array(flange_pos(poses[name + "_down"]))
