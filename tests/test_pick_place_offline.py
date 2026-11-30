@@ -90,9 +90,15 @@ class Plan(unittest.TestCase):
 
     def test_unset_window_refuses(self):
         moves, poses = pp.plan_pick_place([0.05])
-        ok, lines, _ = pp.safety_check(moves, poses)
+        ok, lines, _ = pp.safety_check(moves, poses, (None,) * 6, (None,) * 6)
         self.assertFalse(ok)
         self.assertTrue(any("視窗未設定" in l for l in lines))
+
+    def test_default_window_passes_all_stages(self):
+        for st in ("QUICK", "MID", "FULL"):
+            moves, poses = pp.plan_pick_place(pp.stage_speeds(st))
+            ok, lines, _ = pp.safety_check(moves, poses)
+            self.assertTrue(ok, st + "\n" + "\n".join(lines))
 
     def test_too_fast_refuses(self):
         moves, poses = pp.plan_pick_place([0.40])

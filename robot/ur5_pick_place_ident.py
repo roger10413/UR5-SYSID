@@ -29,7 +29,7 @@ UR5 取放情境鑑別（雛形）—— 照工業取放的動作走，從動作
 1. 【新程式，尚未上機】依 TEST_STAGE = QUICK → MID → FULL 執行。
 2. 【取放位置】STATIONS 的 A、B 上方姿態是**預設值，不是現場教導的位置**：請在教導器上確認或重新教導，
    兩者都要工具朝下（J4 相同、J1+J2+J3 相同），下方姿態由程式沿垂直線往下 APPROACH_DZ 算出（IK）。
-3. 【六軸視窗未設定一律中止】SAFE_MIN_DEG / SAFE_MAX_DEG 由操作者依現場填寫；
+3. 【六軸視窗】SAFE_MIN_DEG / SAFE_MAX_DEG 已填預設兩站的參考值（規劃範圍外放約 5°）；換站就要重填，設成 None 一律中止；
    所有動作（含下方姿態與 movel 路徑）外推 SAFETY_MARGIN_DEG 後都必須在視窗內。離線執行會印出規劃範圍。
 4. 【法蘭高度、工具尖端高度與線速度】沿每一段路徑以官方 DH 檢查（同六軸程式的門檻）。
 5. 【沒有真的夾東西】取、放只停 DWELL_TIME 秒，負載全程不變（PAYLOAD_KG）；
@@ -91,8 +91,9 @@ FLANGE_Z_MIN_M = six.FLANGE_Z_MIN_M
 TOOL_TIP_Z_MIN_M = six.TOOL_TIP_Z_MIN_M
 FLANGE_SPEED_MAX = six.FLANGE_SPEED_MAX
 
-SAFE_MIN_DEG = (None,) * 6    # 六軸允許的絕對角度視窗：未填一律中止（離線執行會印出規劃範圍供參考）
-SAFE_MAX_DEG = (None,) * 6
+# 六軸允許的絕對角度視窗：預設兩站的規劃範圍（含 SAFETY_MARGIN_DEG）外再放約 5°。改了 STATIONS 就要重新確認；設成 None 一律中止
+SAFE_MIN_DEG = (153.0, -115.0, 52.0, -84.0, -97.0, -22.0)
+SAFE_MAX_DEG = (207.0, -78.0, 99.0, -56.0, -83.0, 22.0)
 
 PAYLOAD_KG = six.PAYLOAD_KG   # 1.30（FT300、夾爪、3D 相機）；教導器負載須相同
 FULL_CYCLE_VMIN = 0.01        # 全週期回歸只用 |qd| 大於此值的樣本 [rad/s]
