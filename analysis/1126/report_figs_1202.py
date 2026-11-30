@@ -77,6 +77,74 @@ def fig1():
     return save(fig, "w1202_fig1_six_friction_time.png")
 
 
+def fig1_common_scale(mode):
+    """
+    圖 1 的縱軸統一版（原版每格各自縮放，變化小的軸看起來也很大）。
+    mode = "span"：每一排六格的縱軸跨度相同（單位不變，中心各自對齊資料），格與格之間的高度差可以直接比。
+    mode = "pct" ：B、Tc 改成相對後三輪平均的變化 [%]，每一排六格同一個縱軸範圍；溫度維持 °C、同跨度。
+    """
+    R = json.load(open(os.path.join(OUT, "six_constvel_temp_1126.json"), encoding="utf-8"))["runs"]
+    t = [datetime.strptime("20261126" + r["tag"], "%Y%m%d%H%M%S") for r in R]
+    rows = (("B", "sd_B", BLUE, "B [N·m·s/rad]", SINGLE_B), ("Tc", "sd_Tc", ORANGE, "Tc [N·m]", SINGLE_TC),
+            ("T", None, RED, "關節溫度 [°C]", None))
+    data = {}
+    for i, (key, sd, _, _, ref) in enumerate(rows):
+        for j in range(6):
+            y = np.array([r["per"][str(j)][key] for r in R], float)
+            e = np.array([r["per"][str(j)][sd] for r in R], float) if sd else np.zeros(len(R))
+            rv = ref.get(j) if ref else None
+            if mode == "pct" and key != "T":
+                base = y[1:].mean()
+                y, e = (y / base - 1) * 100, e / base * 100
+                rv = None if rv is None else (rv / base - 1) * 100
+            data[i, j] = (y, e, rv)
+    fig, axs = plt.subplots(3, 6, figsize=(18, 8.2), sharex=True)
+    for i, (key, sd, col, lab, ref) in enumerate(rows):
+        ext = []
+        for j in range(6):
+            y, e, rv = data[i, j]
+            lo, hi = (y - e).min(), (y + e).max()
+            if rv is not None:
+                lo, hi = min(lo, rv), max(hi, rv)
+            ext.append((lo, hi))
+        if mode == "pct" and key != "T":                       # B、Tc 兩排共用同一個 % 範圍
+            both = [(y - e).min() for (ii, _), (y, e, _) in data.items() if ii < 2] + \
+                   [(y + e).max() for (ii, _), (y, e, _) in data.items() if ii < 2] + \
+                   [rv for (ii, _), (_, _, rv) in data.items() if ii < 2 and rv is not None]
+            glo, ghi = min(both), max(both)
+            pad = 0.08 * (ghi - glo)
+            lims = [(glo - pad, ghi + pad)] * 6
+        else:
+            span = max(b - a for a, b in ext) * 1.15
+            lims = [(0.5 * (a + b) - span / 2, 0.5 * (a + b) + span / 2) for a, b in ext]
+        for j in range(6):
+            ax = axs[i, j]
+            y, e, rv = data[i, j]
+            ax.errorbar(t, y, yerr=e if sd else None, fmt="o-", color=col, ms=7, mec="white", capsize=4, lw=1.2, zorder=3)
+            ax.plot(t[0], y[0], "o", ms=11, mfc="none", mec=INK2, zorder=4)
+            if rv is not None:
+                ax.axhline(rv, color=MUTED, ls="--", lw=1.2)
+            if mode == "pct" and key != "T":
+                ax.axhline(0, color=INK2, lw=0.8)
+            ax.set_ylim(*lims[j])
+            if i == 0:
+                ax.set_title(f"J{j}", loc="left", fontsize=13)
+            if j == 0:
+                ax.set_ylabel(lab if (mode == "span" or key == "T") else f"{key} 相對熱機平均 [%]")
+            style(ax)
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+            ax.set_xticks(t); ax.tick_params(axis="x", labelrotation=45, labelsize=9)
+    if mode == "span":
+        sub = "每一排六格的縱軸跨度相同（B 約 {:.1f}、Tc 約 {:.2f}、溫度約 {:.1f} °C），格子裡的高度差可以直接比".format(
+            *[axs[i, 0].get_ylim()[1] - axs[i, 0].get_ylim()[0] for i in range(3)])
+    else:
+        sub = "B、Tc 為相對後三輪平均的變化 [%]，兩排十二格同一個縱軸範圍；溫度每格跨度相同"
+    fig.suptitle("11/26 六軸定速 4 輪：B、Tc、關節溫度對時間（09:05 冷機，圈起來的點；灰色虛線 11/19 單軸）\n" + sub,
+                 x=0.01, ha="left", fontsize=13)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    return save(fig, f"w1202_fig1_six_friction_time_{mode}.png")
+
+
 def fig2():
     A = json.load(open(os.path.join(OUT, "j1_res_1126.json"), encoding="utf-8"))
     res, ta, fit = A["res"], A["toolacc"], A["fit"]
