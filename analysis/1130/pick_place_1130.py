@@ -63,16 +63,31 @@ if __name__ == "__main__":
         if tag == "FULL":
             print(f"   結果：{h['result']}")
 
-    print("\n== 4. 取放 FULL vs 暖機最後一批（重疊速度範圍）")
-    rt = pp.analyze_transfer(PF, W)
-    print(f"   {'軸':>3}{'速度範圍':>16}{'取放 B':>10}{'±':>7}{'暖機 B':>10}{'±':>7}{'差':>8}{'取放 Tc':>9}{'暖機 Tc':>9}")
-    for j in (0, 1, 2, 5):
-        segs = rt[j]["segments"]
+    # 依時間排列的所有六軸定速類資料（暖機批、六軸 FULL）與取放 FULL
+    PFS = sorted(glob.glob(os.path.join(D, "PICK", "pick_place_p130_full_*", "*.csv")))
+    SIXF = sorted(glob.glob(os.path.join(D, "SIX", "six_constvel_six_p130_full_*", "six_constvel_*.csv")))
+    hhmm = lambda p: os.path.basename(os.path.dirname(p))[-6:-2]
+    picks = [(hhmm(p), pp.analyze_transfer(p, W)) for p in PFS]
+
+    def pick_levels(j, base):
+        segs = picks[0][1][j]["segments"]
         vmin, vmax = min(abs(s["qd_mean"]) for s in segs), max(abs(s["qd_mean"]) for s in segs)
-        levels = [v for v in sorted(set(six.SPEED_LEVELS) & set([0.05, 0.08, 0.12, 0.16, 0.20]))
-                  if vmin - 1e-3 <= v <= vmax + 1e-3]
-        lo, hi = min(levels) - 0.005, max(levels) + 0.005
-        a = fit_range(segs, lo, hi)
-        w = six.analyze_constvel(WF[-1], center_deg=SIXQ, speeds=levels)[j]
-        print(f"   J{j} {min(levels):.2f}～{max(levels):.2f} rad/s {a['B']:9.3f}{a['sd_B']:7.3f}{w['B']:10.3f}{w['sd_B']:7.3f}"
-              f"{(a['B'] / w['B'] - 1) * 100:+7.1f}%{a['Tc']:9.3f}{w['Tc']:9.3f}   段數 {a['n']}")
+        return [v for v in base if vmin - 1e-3 <= v <= vmax + 1e-3]
+
+    for title, base, sixes in (
+            ("4. 時間序列：0.05 以上、取放也有的速度（暖機批只有 0.05～0.20）",
+             [0.05, 0.08, 0.12, 0.16, 0.20], [(f"暖機{k + 1}", f) for k, f in enumerate(WF)] + [("六軸", f) for f in SIXF]),
+            ("5. 六軸 FULL vs 取放：取放有的全部六軸速度檔", list(six.SPEED_LEVELS), [("六軸", f) for f in SIXF])):
+        print(f"\n== {title}")
+        for j in (0, 1, 2, 5):
+            lv = pick_levels(j, base)
+            lo, hi = min(lv) - 0.005, max(lv) + 0.005
+            rows = []
+            for tag, f in sixes:
+                w = six.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
+                rows.append((tag, w["B"], w["sd_B"], w["Tc"]))
+            for t, r in picks:
+                a = fit_range(r[j]["segments"], lo, hi)
+                rows.append((f"取放{t}", a["B"], a["sd_B"], a["Tc"]))
+            print(f"   J{j}（{min(lv):.2f}～{max(lv):.2f} rad/s，{len(lv)} 檔）  "
+                  + "  ".join(f"{tag} {b:.2f}±{s:.2f}/Tc {tc:.2f}" for tag, b, s, tc in rows))
