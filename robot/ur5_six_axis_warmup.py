@@ -83,6 +83,7 @@ CONVERGE_JOINTS = (0, 1, 2)   # 當停止條件的軸（手腕 B 每批估計雜
 # 停止門檻：最近 N_STABLE_BLOCKS 批 B30 的（最大 − 最小）／平均 < max(B_STABLE_FRAC[j], NOISE_K × sd_B／B)
 B_STABLE_FRAC = (0.03, 0.05, 0.05, 0.05, 0.05, 0.05)   # J1、J2 每批雜訊較大（11/30 暖機批 sd 2～3%），3% 太嚴
 NOISE_K = 2.0
+LIMIT_CAP = 0.10              # 雜訊放寬後的門檻上限（11/30 實際門檻 3%、5～6%、5%，碰不到）
 
 # 溫度換算：B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度。
 # k 來自 11/30 一小時的 B 對溫度擬合（analysis/1130/warmup_drift_1130.py）：J0 −3.3±0.3、J1 −4.3±1.1、J2 −4.1±0.7、
@@ -117,10 +118,21 @@ def block_temperatures(csv_path):
 
 
 def compensate(B, T, coef=B_TEMP_COEF, t_ref=T_REF_C):
-    """六軸 B 換算到 t_ref：B30 = B / (1 + k·(T − t_ref))。溫度缺值或 k = 0 就原樣回傳。"""
+    """
+    六軸 B 換算到 t_ref：B30 = B / (1 + k·(T − t_ref))。
+    k = 0（J3、J4 沒有可靠的係數）原樣回傳。k ≠ 0 但溫度讀不到，回傳 NaN：預設拒絕，
+    判定軸會變成「B 缺資料」，不會拿沒換算的 B 當 B30 判定完成。
+    分母 ≤ 0.1 也回傳 NaN（J1 約 51 °C 以上才會發生；現在 TEMP_ABORT_C = 50 會先停，是給日後調高上限時的保護）。
+    """
     out = []
     for b, t, k in zip(B, T, coef):
-        out.append(b / (1.0 + k * (t - t_ref)) if (k and math.isfinite(t)) else b)
+        if not k:
+            out.append(b)
+        elif not math.isfinite(t):
+            out.append(float("nan"))
+        else:
+            d = 1.0 + k * (t - t_ref)
+            out.append(b / d if d > 0.1 else float("nan"))
     return out
 
 
@@ -136,23 +148,28 @@ def block_result(csv_path, speeds=BLOCK_SPEEDS, center_deg=None):
                 T=T, T_max=Tmax)
 
 
-def stable_limits(history, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K):
-    """每軸門檻 = max(frac_j, noise_k × 最近 n_stable 批 sd_B／B 的中位數)；沒有 sd_B 就只用 frac_j。"""
+def stable_limits(history, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K, cap=LIMIT_CAP):
+    """
+    每軸門檻 = max(frac_j, noise_k × 最近 n_stable 批 sd_B／B 的中位數)，但放寬後不超過 max(frac_j, cap)：
+    某幾批雜訊特別大時，門檻不能放寬到幾乎一定判定完成。沒有 sd_B 就只用 frac_j。
+    """
     lim = list(frac)
     for j in range(6):
         rel = [h["sd_B"][j] / abs(h["B"][j]) for h in history[-n_stable:]
                if "sd_B" in h and math.isfinite(h["sd_B"][j]) and math.isfinite(h["B"][j]) and h["B"][j]]
         if rel:
-            lim[j] = max(frac[j], noise_k * float(np.median(rel)))
+            lim[j] = min(max(frac[j], noise_k * float(np.median(rel))), max(frac[j], cap))
     return lim
 
 
 def is_converged(history, min_blocks=MIN_BLOCKS, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K,
-                 joints=CONVERGE_JOINTS):
+                 joints=CONVERGE_JOINTS, min_seg=2 * len(BLOCK_SPEEDS)):
     """
-    history：每批一筆 dict（B30 或 B＋T，最好有 sd_B）。回傳 (是否完成, 說明, 六軸 spread)。
+    history：每批一筆 dict（B30 或 B＋T，最好有 sd_B、n_seg）。回傳 (是否完成, 說明, 六軸 spread)。
     spread_j = 最近 n_stable 批 B30_j 的（最大 − 最小）／平均；六軸都算，只有 joints 用來判定。
     用換算到 T_REF_C 的 B30，不用原始 B：原始 B 隨溫度一直降（11/30 一小時降 10%），等不到收斂（見檔頭）。
+    判定軸在最近 n_stable 批裡有一批定速段數 < min_seg（例如中途保護性停止、J0 靜止被當成跑完），就當成缺資料。
+    11/30 實機每批每軸都是 20 段（= 2 × BLOCK_SPEEDS 的 10 檔）。
     """
     def b30(h):
         return h["B30"] if "B30" in h else compensate(h["B"], h["T"])
@@ -166,6 +183,9 @@ def is_converged(history, min_blocks=MIN_BLOCKS, n_stable=N_STABLE_BLOCKS, frac=
     lim = stable_limits(history, n_stable, frac, noise_k)
     if len(history) < max(min_blocks, n_stable):
         return False, f"未滿最少批數 {max(min_blocks, n_stable)}", spreads
+    short = [f"J{j}" for j in joints if any("n_seg" in h and h["n_seg"][j] < min_seg for h in history[-n_stable:])]
+    if short:
+        return False, f"批不完整（定速段數 < {min_seg}，可能中途停止）：" + "、".join(short), spreads
     missing = [f"J{j}" for j in joints if not math.isfinite(spreads[j])]
     if missing:
         return False, "B 缺資料：" + "、".join(missing), spreads
@@ -185,12 +205,18 @@ def fit_temp_coef(history, j, min_span_c=0.5):
     t, b, s = (np.array(x) for x in zip(*pts))
     if t.max() - t.min() < min_span_c:
         return None
+    s = np.maximum(s, 0.002 * np.abs(b))          # sd 下限 0.2%：不完整的批 sd 可能 ~1e-13，權重會壓掉其他批、矩陣奇異
     w = 1.0 / s ** 2
     X = np.column_stack([np.ones(len(t)), t])
     A = X.T @ (X * w[:, None])
-    c = np.linalg.solve(A, X.T @ (w * b))
-    sd = math.sqrt(np.linalg.inv(A)[1, 1])
-    return float(c[1] / b.mean()), float(sd / b.mean())
+    try:
+        c = np.linalg.solve(A, X.T @ (w * b))
+        var = float(np.linalg.inv(A)[1, 1])
+    except np.linalg.LinAlgError:
+        return None
+    if not (math.isfinite(var) and var > 0):
+        return None
+    return float(c[1] / b.mean()), float(math.sqrt(var) / b.mean())
 
 
 def temperature_abort(result, limit_c):
@@ -306,6 +332,7 @@ def main():
             history.append(res)
             warm, why, spreads = is_converged(history)
             res["spread"] = spreads
+            res["limit"] = stable_limits(history)          # 這一批判定實際用的門檻（存檔用）
             print(format_row(b + 1, el, res, why))
             hot = temperature_abort(res, TEMP_ABORT_C)
             if hot:
@@ -325,7 +352,10 @@ def main():
     finally:
         if logger is not None:
             logger.stop()
-        k_lines, k_fit = temp_coef_report(history)
+        try:                                          # 擬合出錯不能擋住紀錄檔，也不能蓋掉 Ctrl+C 或原本的例外
+            k_lines, k_fit = temp_coef_report(history)
+        except Exception as e:                        # noqa: BLE001
+            k_lines, k_fit = [f"   溫度係數擬合失敗：{e!r}"], {}
         with open(os.path.join(out_dir, "warmup_history.json"), "w", encoding="utf-8") as fh:
             json.dump(dict(result=result, block_speeds=BLOCK_SPEEDS, b_stable_frac=B_STABLE_FRAC, noise_k=NOISE_K,
                            converge_joints=CONVERGE_JOINTS, min_blocks=MIN_BLOCKS, t_ref_c=T_REF_C,
