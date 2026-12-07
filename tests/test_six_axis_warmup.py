@@ -8,10 +8,12 @@
 3. 溫度換算 B30、停止判定（11/30 版：看 B30、最少批數、J0 3%／J1 J2 5%、雜訊放寬、只看 J0～J2、缺資料、11/30 重播）。
    溫度讀不到、批不完整都當缺資料；雜訊放寬的門檻有上限。
 4. 當天溫度係數擬合（含 sd 極小時不丟例外）。
-5. 溫度上限。
+5. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
 6. main() 端對端（假的 RtdeLogger、不送指令、禁止網路）：FULL 判定完成並寫出紀錄；Ctrl+C 仍送 stopj 並寫出紀錄；
    溫度係數擬合出錯也照樣寫出紀錄；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
-   溫度讀不到時跑到批數上限（目前的行為）。每個 RtdeLogger 最後都要 stop。
+   溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前 3 批正常、第 4 批只有一筆溫度
+   有問題時先停、不判定完成（檢查順序）；溫度設定為 None 時拒絕執行。
+   每個 RtdeLogger 最後都要 stop。
 """
 
 import os
@@ -88,6 +90,9 @@ class SimBlock(unittest.TestCase):
             self.assertAlmostEqual(r["Tc"][j] / sim.TC_TRUE[j], 1.0, delta=0.01, msg=f"J{j} Tc")
             self.assertAlmostEqual(r["T"][j], 30.0)
             self.assertEqual(r["n_seg"][j], 2 * len(wu.BLOCK_SPEEDS))
+        self.assertEqual(r["T_invalid"], [0] * 6)
+        self.assertGreater(r["n_rows"], 0)
+        self.assertEqual(wu.temperature_unreadable(r), [])
 
 
 class Compensate(unittest.TestCase):
@@ -240,6 +245,39 @@ class Temperature(unittest.TestCase):
         r = dict(T_max=[30.0, 41.0, float("nan"), 39.9, 40.0, 20.0])
         self.assertEqual(wu.temperature_abort(r, 40.0), [1, 4])
 
+    def write(self, d, name, header, rows):
+        p = os.path.join(d, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(",".join(header) + "\n" + "\n".join(",".join(r) for r in rows) + "\n")
+        return p
+
+    def test_block_temperatures_invalid_samples(self):
+        """空白、nan、±inf、"None"、0（控制器讀不到時可能回傳）、9.9 都算讀不到，不算進平均與最大值；10.0 剛好有效。"""
+        self.assertEqual(wu.TEMP_MIN_VALID_C, 10.0)
+        cols = [f"joint_temp_{j}" for j in range(6)]
+        rows = [["30", "", "0.0", "nan", "10.0", "9.9"],
+                ["32", "31", "30", "30", "30", "35"],
+                ["34", "33", "32", "31", "20", "30"],
+                ["inf", "-inf", "None", "30.5", "20", "32.5"]]
+        with tempfile.TemporaryDirectory() as d:
+            mean, mx, bad, n = wu.block_temperatures(self.write(d, "t.csv", cols, rows))
+            self.assertEqual(n, 4)
+            self.assertEqual(bad, [1, 2, 2, 1, 0, 1])
+            for got, want in zip(mean, [32.0, 32.0, 31.0, 30.5, 20.0, 32.5]):
+                self.assertAlmostEqual(got, want)
+            self.assertEqual(mx, [34.0, 33.0, 32.0, 31.0, 30.0, 35.0])
+            mean, mx, bad, n = wu.block_temperatures(self.write(d, "none.csv", ["timestamp"], [["0.0"], ["0.008"]]))
+            self.assertEqual((n, bad), (2, [2] * 6))                # 沒有溫度欄：每一筆都算讀不到
+            self.assertTrue(all(math.isnan(x) for x in mean + mx))
+
+    def test_unreadable(self):
+        ok = [30.0] * 6
+        self.assertEqual(wu.temperature_unreadable(dict(T_max=ok, T_invalid=[0] * 6)), [])
+        self.assertEqual(wu.temperature_unreadable(dict(T_max=[30.0, float("nan")] + ok[2:], T_invalid=[0] * 6)), [1])
+        self.assertEqual(wu.temperature_unreadable(dict(T_max=ok, T_invalid=[0, 0, 3, 0, 0, 1])), [2, 5])
+        self.assertEqual(wu.temperature_unreadable(dict(T_max=ok)), list(range(6)))           # 預設拒絕
+        self.assertEqual(wu.temperature_unreadable(dict(T_invalid=[0] * 6)), list(range(6)))
+
 
 def no_network(*a, **k):
     raise RuntimeError("測試中禁止任何網路連線")
@@ -248,9 +286,11 @@ def no_network(*a, **k):
 class FakeLogger:
     """
     假的 RtdeLogger：start() 時把模擬好的一批 CSV 複製到 csv_path；姿態停在 SIX。
-    sf_seq：第 k 個 logger 的速度滑桿值（None = 一律 100%）。instances：記錄每個 logger，檢查都有 stop。
+    src_seq：第 k 個 logger 用的 CSV（None = 一律 src）。sf_seq：第 k 個 logger 的速度滑桿值（None = 一律 100%）。
+    instances：記錄每個 logger，檢查都有 stop。
     """
     src = None
+    src_seq = None
     sf_seq = None
     instances = []
 
@@ -260,10 +300,11 @@ class FakeLogger:
         self.last_q_full = [math.radians(x) for x in Q0]
         n = len(FakeLogger.instances)
         self.last_speed_fraction = 1.0 if FakeLogger.sf_seq is None else FakeLogger.sf_seq[n]
+        self.src = FakeLogger.src if FakeLogger.src_seq is None else FakeLogger.src_seq[n]
         FakeLogger.instances.append(self)
 
     def start(self):
-        shutil.copy(FakeLogger.src, self.csv_path)
+        shutil.copy(self.src, self.csv_path)
         self.started_ok.set()
 
     def stop(self):
@@ -282,20 +323,29 @@ class MainOffline(unittest.TestCase):
         sim.write_csv(FakeLogger.src, T, Q, QD, QDD, noise_a=0.0)
         df = pd.read_csv(FakeLogger.src)
         cols = [f"joint_temp_{j}" for j in range(6)]
-        cls.hot_csv, cls.notemp_csv = os.path.join(cls.tmp, "sim_hot.csv"), os.path.join(cls.tmp, "sim_notemp.csv")
-        df.assign(**{c: 51.0 for c in cols}).to_csv(cls.hot_csv, index=False)        # 超過溫度上限 50 °C
-        df.assign(**{c: None for c in cols}).to_csv(cls.notemp_csv, index=False)     # 溫度欄空白（讀不到）
+        cls.n_rows = len(df)
+        csvs = dict(hot=df.assign(**{c: 51.0 for c in cols}),        # 超過溫度上限 50 °C
+                    notemp=df.assign(**{c: None for c in cols}),     # 溫度欄空白（讀不到）
+                    zerotemp=df.assign(**{c: 0.0 for c in cols}))    # 控制器讀不到時回傳 0
+        one = df.copy()
+        one.loc[len(one) // 2, "joint_temp_2"] = 0.0                 # 只有 J2 一筆是 0，其他都正常
+        csvs["onezero"] = one
+        hot1 = df.copy()
+        hot1.loc[len(hot1) // 2, "joint_temp_0"] = 51.0              # 只有 J0 一筆超過上限：平均溫度、B30 幾乎不變
+        csvs["onehot"] = hot1
+        for name, d in csvs.items():
+            setattr(cls, f"{name}_csv", os.path.join(cls.tmp, f"sim_{name}.csv"))
+            d.to_csv(getattr(cls, f"{name}_csv"), index=False)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_main(self, stage, wait=None, extra=()):
-        out = tempfile.mkdtemp(dir=self.tmp)
+    def patches(self, stage, out, wait=None, extra=()):
         self.sent, self.aborts = [], []
         FakeLogger.instances = []
         wait = wait or (lambda *a, **k: ("done", None, None))
-        patches = [
+        return [
             mock.patch.object(socket, "socket", no_network),
             mock.patch.object(builtins, "input", lambda *a, **k: wu.POSE),
             mock.patch.object(wu, "TEST_STAGE", stage),
@@ -306,8 +356,11 @@ class MainOffline(unittest.TestCase):
             mock.patch.object(wu.vm, "send_abort", lambda ip: self.aborts.append(ip)),
             mock.patch.object(wu.vm, "wait_for_motion_complete", wait),
         ] + list(extra)
+
+    def run_main(self, stage, wait=None, extra=()):
+        out = tempfile.mkdtemp(dir=self.tmp)
         with contextlib.ExitStack() as st:
-            for p in patches:
+            for p in self.patches(stage, out, wait, extra):
                 st.enter_context(p)
             st.enter_context(contextlib.redirect_stdout(io.StringIO()))
             try:
@@ -339,6 +392,9 @@ class MainOffline(unittest.TestCase):
         self.assertIn("結果: 暖機完成", s)
         self.assertIn("B30_0", s)
         self.assertIn("溫度係數", s)
+        want = dict(limit_cap=wu.LIMIT_CAP, n_stable_blocks=wu.N_STABLE_BLOCKS, min_seg=2 * len(wu.BLOCK_SPEEDS),
+                    max_minutes=wu.MAX_MINUTES, temp_abort_c=wu.TEMP_ABORT_C, temp_min_valid_c=wu.TEMP_MIN_VALID_C)
+        self.assertEqual({k: h[k] for k in want}, want)              # 判定用的設定都要存檔
 
     def test_ctrl_c_still_aborts_and_logs(self):
         calls = []
@@ -375,24 +431,73 @@ class MainOffline(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)                         # 第 2 批不送
         self.assertEqual(len(h["history"]), 1)
 
-    def test_unreadable_temperature_runs_to_cap(self):
+    def test_unreadable_temperature_stops(self):
         """
-        溫度整批讀不到：B30 是 NaN、不判定完成，跑到批數上限（MAX_MINUTES 換算）。
-        這是目前的行為：這段時間 temperature_abort 不會觸發（溫度上限無作用）。
-        若改成「讀不到溫度就停止」，要改這個測試的斷言。
+        溫度讀不到（整批空白、整批回傳 0、只有一筆是 0）：temperature_abort 會跳過，所以要另外停 ——
+        第 1 批跑完就停，不送第 2 批（以前會一直跑到 MAX_MINUTES，整段沒有溫度保護）。QUICK 也一樣。
+        手臂已經停在姿態，不需要 stopj。
         """
-        segs = six.plan_constvel(wu.BLOCK_SPEEDS, Q0)
-        cap = math.ceil(10.0 * 60.0 / six.estimate_total_time(segs, Q0, "CONSTVEL", Q0))
-        self.assertGreater(cap, wu.MIN_BLOCKS)                       # 溫度正常的話第 4 批就會判定完成
-        d, h, s = self.run_main("FULL", extra=[mock.patch.object(FakeLogger, "src", self.notemp_csv),
-                                               mock.patch.object(wu, "MAX_MINUTES", 10.0)])
-        self.assertEqual(h["result"], "達最長時間 10 分鐘，未達穩定")
-        self.assertEqual(len(h["history"]), cap)
-        self.assertEqual(len(self.sent), cap)
-        self.assertEqual(self.aborts, [])
-        for r in h["history"]:
-            self.assertTrue(all(math.isnan(r["B30"][j]) for j in (0, 1, 2)))
-            self.assertTrue(all(math.isnan(t) for t in r["T_max"]))
+        n = self.n_rows
+        everyone = "、".join(f"J{j} 無效 {n}/{n} 筆" for j in range(6))
+        cases = [("FULL", self.notemp_csv, f"停止（讀不到溫度：{everyone}）", [n] * 6),
+                 ("FULL", self.zerotemp_csv, f"停止（讀不到溫度：{everyone}）", [n] * 6),
+                 ("FULL", self.onezero_csv, f"停止（讀不到溫度：J2 無效 1/{n} 筆）", [0, 0, 1, 0, 0, 0]),
+                 ("QUICK", self.notemp_csv, f"停止（讀不到溫度：{everyone}）", [n] * 6)]
+        for stage, src, result, bad in cases:
+            with self.subTest(stage=stage, src=os.path.basename(src)):
+                d, h, s = self.run_main(stage, extra=[mock.patch.object(FakeLogger, "src", src)])
+                self.assertEqual(h["result"], result)
+                self.assertEqual(len(self.sent), 1)                  # 第 2 批不送
+                self.assertEqual(len(h["history"]), 1)
+                self.assertEqual(self.aborts, [])
+                r = h["history"][0]
+                self.assertEqual(r["T_invalid"], bad)
+                self.assertEqual(r["n_rows"], n)
+                self.assertIn(f"結果: {result}", s)
+                if bad == [n] * 6:                                   # 0 不算進平均：不會出現 0 °C 的平均溫度
+                    self.assertTrue(all(math.isnan(t) for t in r["T"] + r["T_max"]))
+
+    def test_temperature_checks_come_before_completion(self):
+        """
+        第 1～3 批正常、第 4 批只有一筆溫度有問題（B30 幾乎不變）：只看 B30 的話第 4 批就判定完成，
+        但讀不到溫度、溫度上限都要先停 —— 鎖住檢查順序，以後把完成判定移到前面，這個測試會失敗。
+        """
+        n, good = self.n_rows, FakeLogger.src
+        cases = [(self.onezero_csv, f"停止（讀不到溫度：J2 無效 1/{n} 筆）"),
+                 (self.onehot_csv, "停止（溫度達上限：J0 51.0 °C）")]
+        for src, result in cases:
+            with self.subTest(src=os.path.basename(src)):
+                seq = [good] * (wu.MIN_BLOCKS - 1) + [src]
+                d, h, s = self.run_main("FULL", extra=[mock.patch.object(FakeLogger, "src_seq", seq)])
+                ok, why, _ = wu.is_converged(h["history"])
+                self.assertTrue(ok, why)                             # 前提：只看 B30 的話已經判定完成
+                self.assertEqual(h["result"], result)
+                self.assertEqual(len(self.sent), wu.MIN_BLOCKS)
+                self.assertEqual(len(h["history"]), wu.MIN_BLOCKS)
+                self.assertEqual(self.aborts, [])
+
+    def test_one_bad_sample_does_not_bias_temperature(self):
+        """只有一筆是 0：平均與最高溫只用有效樣本（仍是 30 °C），B30 不被拉偏。"""
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(FakeLogger, "src", self.onezero_csv)])
+        r = h["history"][0]
+        for j in range(6):
+            self.assertAlmostEqual(r["T"][j], 30.0)
+            self.assertAlmostEqual(r["T_max"][j], 30.0)
+
+    def test_unset_temperature_settings_refuse(self):
+        """TEMP_ABORT_C 或 TEMP_MIN_VALID_C 設成 None：不連線、不建資料夾、不送任何指令（預設拒絕）。"""
+        for name in ("TEMP_ABORT_C", "TEMP_MIN_VALID_C"):
+            with self.subTest(name=name):
+                out, buf = tempfile.mkdtemp(dir=self.tmp), io.StringIO()
+                with contextlib.ExitStack() as st:
+                    for p in self.patches("FULL", out, extra=[mock.patch.object(wu, name, None)]):
+                        st.enter_context(p)
+                    st.enter_context(contextlib.redirect_stdout(buf))
+                    wu.main()
+                self.assertIn(f"[FAIL] {name} 尚未設定", buf.getvalue())
+                self.assertEqual(FakeLogger.instances, [])
+                self.assertEqual(self.sent, [])
+                self.assertEqual(os.listdir(out), [])
 
     def test_fit_failure_does_not_block_logs(self):
         def boom(*a, **k):

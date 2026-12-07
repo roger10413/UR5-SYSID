@@ -7,7 +7,9 @@ UR5 六軸暖機（以「換算到 30 °C 的 B」穩定當停止條件）——
 指數擬合 J0 τ ≈ 34 分鐘，要約 90 分鐘才進 1% 以內 —— 等原始 B 不變不可行。
 B 的漂移幾乎都跟著關節溫度走（J0 −3.3、J1 −4.3、J2 −4.1 %/°C）；換算到 30 °C 後 J0 一小時只差 1.2%，
 11/26（沒參與擬合）原始差 19% → 換算後 4%。所以現在：
-  - 每批算 B30 = B / (1 + k·(T − 30))，停止條件看 B30（最近 3 批，J0 < 3%、J1/J2 < max(5%, 2·sd/B)，至少 4 批）。
+  - 每批算 B30 = B / (1 + k·(T − 30))，停止條件看 B30（最近 3 批，J0 < 3%、J1/J2 < max(5%, 2·sd/B)，放寬後上限 10%，
+    至少 4 批）。判定軸 B30 算不出來（溫度缺值）或那一批定速段數不足（中途停止）一律當成未完成；
+    溫度讀不到則直接停止（見「使用前必讀」2）。
   - 量測結果一律附溫度與 B30；比較不同動作仍以「前後夾」為主，B30 是第二道檢查。
   - 結束時用當天暖機資料擬合 k，和 B_TEMP_COEF 差超過 1 %/°C 會提醒。
   分析與重播：analysis/1130/warmup_drift_1130.py；Notion「暖機重新規劃：用溫度換算取代等 B 收斂」。
@@ -40,7 +42,10 @@ B 的漂移幾乎都跟著關節溫度走（J0 −3.3、J1 −4.3、J2 −4.1 %/
 ★★★ 使用前必讀 ★★★
 1. 【新程式，尚未上機】先用 TEST_STAGE = "QUICK"（只跑 1 批、不判定），確認動作、記錄與每批分析正常。
    動作和 ur5_six_axis_ident.py CONSTVEL 完全相同（同一個 plan_constvel、build_urscript、安全檢查），只是速度檔不同。
-2. 【溫度上限 TEMP_ABORT_C 未設定一律中止】任一批結束時任一軸溫度 ≥ 上限就停止、回姿態。
+2. 【溫度上限 TEMP_ABORT_C、TEMP_MIN_VALID_C 未設定一律中止】任一批結束時任一軸溫度 ≥ 上限就停止、回姿態。
+   任一軸該批有任何一筆溫度讀不到、或低於 TEMP_MIN_VALID_C（10 °C，防止控制器讀不到時回傳 0），跑完該批也停止：
+   溫度讀不到時溫度上限沒有作用，這樣最多只有 1 批（約 2.3 分鐘）沒有溫度保護。
+   10/22～11/30 真機約 363 萬筆樣本沒有一筆讀不到或低於 10 °C，最低 23.6 °C（11/26 冷機）。
 3. 【六軸視窗、法蘭高度等】沿用 ur5_six_axis_ident.py 的設定與 safety_check。
 4. 【姿態】程式不會擺姿態：先用 ur5_goto_pose.py SIX；連上 RTDE 後以實際角度檢查六軸（±0.5°）。
 5. 【教導器速度滑桿】每批送出前檢查，不是 100% 或讀不到就停止。
@@ -93,6 +98,7 @@ B_TEMP_COEF = (-0.033, -0.043, -0.041, 0.0, 0.0, -0.016)
 K_CHECK_TOL = 0.01            # 當天重新擬合的 k 和上面差超過 1 %/°C → 提醒換算可能不可靠
 
 TEMP_ABORT_C = 50.0           # 任一軸溫度上限 [°C]：11/26 熱機後最高約 40 °C，再留 10 °C；只會讓暖機提早停，偏保守。設 None 一律中止
+TEMP_MIN_VALID_C = 10.0       # 溫度讀值低於這個值當成讀不到（控制器讀不到時可能回傳 0）；真機最低 23.6 °C。設 None 一律中止
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
@@ -101,20 +107,25 @@ OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 # 每批分析與收斂判定（純函式，可離線測試）
 # ============================================================
 
-def block_temperatures(csv_path):
-    """每軸溫度：檔案內樣本平均與最大值。"""
-    sums, cnt, mx = np.zeros(6), np.zeros(6), np.full(6, -np.inf)
+def block_temperatures(csv_path, min_valid_c=TEMP_MIN_VALID_C):
+    """
+    每軸溫度：有效樣本（有限且 ≥ min_valid_c）的平均與最大值、每軸無效樣本數（讀不到或低於 min_valid_c）、總列數。
+    無效樣本不算進平均與最大值：控制器回傳的 0 不能把平均溫度拉低（B30 會跟著偏）。
+    """
+    sums, cnt, mx, bad, n = np.zeros(6), np.zeros(6), np.full(6, -np.inf), [0] * 6, 0
     with open(csv_path, encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
+            n += 1
             for j in range(6):
-                x = r.get(f"joint_temp_{j}")
-                if x in (None, "", "None"):
-                    continue
-                v = float(x)
-                if math.isfinite(v):
-                    sums[j] += v; cnt[j] += 1; mx[j] = max(mx[j], v)
+                try:
+                    v = float(r.get(f"joint_temp_{j}"))
+                except (TypeError, ValueError):       # 空白、None、沒有這一欄
+                    v = float("nan")
+                if not (math.isfinite(v) and v >= min_valid_c):
+                    bad[j] += 1; continue
+                sums[j] += v; cnt[j] += 1; mx[j] = max(mx[j], v)
     mean = [float(s / c) if c else float("nan") for s, c in zip(sums, cnt)]
-    return mean, [float(m) if math.isfinite(m) else float("nan") for m in mx]
+    return mean, [float(m) if math.isfinite(m) else float("nan") for m in mx], bad, n
 
 
 def compensate(B, T, coef=B_TEMP_COEF, t_ref=T_REF_C):
@@ -141,11 +152,11 @@ def block_result(csv_path, speeds=BLOCK_SPEEDS, center_deg=None):
     center_deg = six.POSES[POSE]["q_deg"] if center_deg is None else center_deg
     r = six.analyze_constvel(csv_path, center_deg=center_deg, speeds=sorted(set(speeds)))
     nan = float("nan")
-    T, Tmax = block_temperatures(csv_path)
+    T, Tmax, T_bad, n_rows = block_temperatures(csv_path)
     B = [r[j].get("B", nan) for j in range(6)]
     return dict(B=B, sd_B=[r[j].get("sd_B", nan) for j in range(6)], B30=compensate(B, T),
                 Tc=[r[j].get("Tc", nan) for j in range(6)], n_seg=[r[j]["n_pos"] + r[j]["n_neg"] for j in range(6)],
-                T=T, T_max=Tmax)
+                T=T, T_max=Tmax, T_invalid=T_bad, n_rows=n_rows)
 
 
 def stable_limits(history, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K, cap=LIMIT_CAP):
@@ -224,6 +235,17 @@ def temperature_abort(result, limit_c):
     return [j for j in range(6) if math.isfinite(result["T_max"][j]) and result["T_max"][j] >= limit_c]
 
 
+def temperature_unreadable(result):
+    """
+    回傳這一批溫度讀不到的軸（空清單 = 都讀得到）：該軸有任何一筆讀不到或低於 TEMP_MIN_VALID_C（T_invalid > 0），
+    或整批沒有有效樣本（T_max 是 NaN）。temperature_abort 會跳過 NaN，沒有這一關的話，讀不到溫度時溫度上限沒有作用。
+    預設拒絕：result 沒有 T_invalid 或 T_max 就當六軸都讀不到。
+    """
+    bad = result.get("T_invalid", [1] * 6)
+    tmax = result.get("T_max", [float("nan")] * 6)
+    return [j for j in range(6) if bad[j] > 0 or not math.isfinite(tmax[j])]
+
+
 def format_row(k, el, res, why):
     return (f"{k:3d}{el:7.1f} | " + " ".join(f"{b:6.2f}" for b in res["B"]) + " | "
             + " ".join(f"{b:6.2f}" for b in res["B30"]) + " | "
@@ -267,14 +289,15 @@ def main():
     print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；最多 {max_blocks} 批")
     print(f"停止：至少 {MIN_BLOCKS} 批，且最近 {N_STABLE_BLOCKS} 批換算到 {T_REF_C:.0f} °C 的 B30 變化 < 門檻（"
           + "、".join(f"J{j} {100 * B_STABLE_FRAC[j]:.0f}%" for j in CONVERGE_JOINTS)
-          + f"，雜訊大時放寬到 {NOISE_K:.0f}×sd/B；手腕只記錄）")
+          + f"，雜訊大時放寬到 {NOISE_K:.0f}×sd/B、最多 {100 * LIMIT_CAP:.0f}%；手腕只記錄）")
 
     ok, report, (lo, hi) = six.safety_check(segs, "CONSTVEL", pose_q)
     print("\n".join(report))
-    if TEMP_ABORT_C is None:
-        ok = False; print("[FAIL] TEMP_ABORT_C 尚未設定，拒絕執行")
+    unset = [name for name, v in (("TEMP_ABORT_C", TEMP_ABORT_C), ("TEMP_MIN_VALID_C", TEMP_MIN_VALID_C)) if v is None]
+    if unset:
+        ok = False; print(f"[FAIL] {'、'.join(unset)} 尚未設定，拒絕執行")
     else:
-        print(f"[OK] 溫度上限 {TEMP_ABORT_C:.1f} °C")
+        print(f"[OK] 溫度上限 {TEMP_ABORT_C:.1f} °C；任一軸有一筆溫度讀不到或低於 {TEMP_MIN_VALID_C:.0f} °C，該批跑完就停止")
     if not ok:
         print("\n[中止] 安全檢查未通過。"); return
     if ROBOT_IP is None or rtde_receive is None:
@@ -337,6 +360,10 @@ def main():
             hot = temperature_abort(res, TEMP_ABORT_C)
             if hot:
                 result = "停止（溫度達上限：" + "、".join(f"J{j} {res['T_max'][j]:.1f} °C" for j in hot) + "）"; break
+            blind = temperature_unreadable(res)
+            if blind:                                  # 溫度讀不到時溫度上限沒有作用：不送下一批
+                result = ("停止（讀不到溫度：" + "、".join(f"J{j} 無效 {res['T_invalid'][j]}/{res['n_rows']} 筆" for j in blind)
+                          + "）"); break
             if TEST_STAGE == "FULL" and warm:
                 result = "暖機完成"; break
         else:
@@ -358,8 +385,10 @@ def main():
             k_lines, k_fit = [f"   溫度係數擬合失敗：{e!r}"], {}
         with open(os.path.join(out_dir, "warmup_history.json"), "w", encoding="utf-8") as fh:
             json.dump(dict(result=result, block_speeds=BLOCK_SPEEDS, b_stable_frac=B_STABLE_FRAC, noise_k=NOISE_K,
-                           converge_joints=CONVERGE_JOINTS, min_blocks=MIN_BLOCKS, t_ref_c=T_REF_C,
-                           b_temp_coef=B_TEMP_COEF, temp_coef_fit=k_fit, history=history),
+                           limit_cap=LIMIT_CAP, n_stable_blocks=N_STABLE_BLOCKS, min_seg=2 * len(BLOCK_SPEEDS),
+                           converge_joints=CONVERGE_JOINTS, min_blocks=MIN_BLOCKS, max_minutes=MAX_MINUTES,
+                           t_ref_c=T_REF_C, b_temp_coef=B_TEMP_COEF, temp_abort_c=TEMP_ABORT_C,
+                           temp_min_valid_c=TEMP_MIN_VALID_C, temp_coef_fit=k_fit, history=history),
                       fh, ensure_ascii=False, indent=1)
         with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
             fh.write(f"模式: {TEST_STAGE}\n結果: {result}\n")
@@ -374,6 +403,9 @@ def main():
     print("[溫度係數] 暖機期間溫度只升約 1 °C，這個擬合很粗；完整檢查要加上之後量測的資料（analysis 端）：")
     print("\n".join(k_lines))
     print(f"[存檔] {out_dir}")
+    if result.startswith("停止（讀不到溫度"):
+        print("溫度讀不到時溫度上限沒有作用，所以停止。請看最後一批 CSV 的 joint_temp_* 欄（空白或接近 0 = 控制器沒有回傳溫度），"
+              "查明原因前不要再跑暖機。")
     if result == "暖機完成":
         print("接著請直接執行 ur5_six_axis_ident.py（MODE = CONSTVEL、TEST_STAGE = FULL），避免間隔過久又變冷。")
 
