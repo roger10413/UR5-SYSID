@@ -18,17 +18,21 @@ UR5 取放情境鑑別（雛形）—— 照工業取放的動作走，從動作
 2. 取放段（movel 下降、上升）走工具空間直線，各軸速度不是定值 → 不進定速分析，
    只進「全週期回歸」（參考）：扣掉名目剛體模型後 tau = J_r·qdd + B·qd + Tc·sign(qd) + 重力修正。
 
-★★★ 哪些軸看得到 ★★★
-預設的 A、B（見 STATIONS，兩站同高、水平距離不同）：J0 轉 40°（帶頭軸）、J1 −19°、J2 +17°、J5 轉 30°（放置時轉向）。
-工具全程垂直朝下 → J4 不動；兩站同高時 J3 只差 1.6°（J3 = −90° − J1 − J2，J1、J2 幾乎互相抵銷）。
-→ 搬運段量得到 J0、J1、J2、J5；**J3、J4 量不到**（J3 只在 movel 取放段動，進全週期回歸）。
-各軸的定速速度 = 帶頭軸速度 × |Δq_j| / 40°，所以 J1、J2 只到帶頭軸速度的約 0.45 倍。
-定速窗口的寬度由最高速度時的加減速距離決定（transfer_windows），窗口不到 1 個馬達圈的軸不做定速分析。
+★★★ 哪些軸看得到（12/10 版：六軸都在搬運段動）★★★
+11/30 版兩站同高、工具全程垂直朝下：J3 只轉 1.6°（J1、J2 互相抵銷）、J4 不動 → 只量得到 J0、J1、J2、J5。
+12/10 版（見 STATIONS）照工業的機台上下料：
+  A = 水平料盤，工具垂直朝下夾取；B = 斜 20° 的夾治具（工具側傾、放置時零件轉 30° 對位）。兩站法蘭同高 0.68 m。
+  搬運行程 J0 +50°（帶頭軸）、J1 −16°、J2 +20°、J3 −16°、J4 +16°、J5 +30°，六軸都動。
+  取、放的下降上升仍是垂直線，工具方向不變；工具和鉛直向下的夾角最大 19.9°（TOOL_TILT_MAX_DEG 以內）。
+各軸的定速速度 = 帶頭軸速度 × |Δq_j| / 50°：J1、J3、J4 約 0.32 倍（0.010～0.096 rad/s）、J2 0.4 倍、J5 0.6 倍。
+定速窗口的寬度由最高速度時的加減速距離決定（transfer_windows）：J0 9 圈、J1～J4 各 3 圈、J5 5 圈。
+窗口不到 1 個馬達圈的軸不做定速分析（換站時要重看離線輸出的窗口圈數）。
 
 ★★★ 使用前必讀 ★★★
 1. 【新程式，尚未上機】依 TEST_STAGE = QUICK → MID → FULL 執行。
 2. 【取放位置】STATIONS 的 A、B 上方姿態是**預設值，不是現場教導的位置**：請在教導器上確認或重新教導，
-   兩者都要工具朝下（J4 相同、J1+J2+J3 相同），下方姿態由程式沿垂直線往下 APPROACH_DZ 算出（IK）。
+   兩站的工具都要大致朝下：上方、下方姿態與搬運路徑上，工具和鉛直向下的夾角都 ≤ TOOL_TILT_MAX_DEG（設成 None 一律中止）。
+   下方姿態由程式沿垂直線往下 APPROACH_DZ 算出（IK，工具方向不變）。
 3. 【六軸視窗】SAFE_MIN_DEG / SAFE_MAX_DEG 已填預設兩站的參考值（規劃範圍外放約 5°）；換站就要重填，設成 None 一律中止；
    所有動作（含下方姿態與 movel 路徑）外推 SAFETY_MARGIN_DEG 後都必須在視窗內。離線執行會印出規劃範圍。
 4. 【法蘭高度、工具尖端高度與線速度】沿每一段路徑以官方 DH 檢查（同六軸程式的門檻）。
@@ -62,10 +66,14 @@ ROBOT_IP = "192.168.50.114"   # 執行前請再次確認
 # FULL : 八個速度先升後降（每個速度兩個循環）
 TEST_STAGE = "QUICK"
 
-# 取放位置：上方姿態 [deg]（工具朝下：J4 = −90、J1 + J2 + J3 = −90，同 SIX 姿態）
-#   預設：兩站法蘭高度都是 0.60 m，A 水平距離 0.50 m、B 0.36 m（取料、放料在同一個工作台高度）
-STATIONS = {"A": (160.0, -84.63, 58.94, -64.31, -90.0, -15.0),
-            "B": (200.0, -103.62, 76.29, -62.67, -90.0, 15.0)}
+# 取放位置：上方姿態 [deg]
+#   12/10 版（六軸都在搬運段動）：A 水平料盤，法蘭高 0.68 m、水平距離 0.45 m、工具垂直朝下；
+#     B 斜治具，高 0.68 m、0.38 m、工具斜 19.9°（J4 −74°、J1+J2+J3 = −102°）
+#   11/30 版（只有 J0、J1、J2、J5 動）：A (160, -84.63, 58.94, -64.31, -90, -15)、B (200, -103.62, 76.29, -62.67, -90, 15)，
+#     兩站同高 0.60 m、工具垂直朝下
+STATIONS = {"A": (155.0, -84.0, 44.0, -50.0, -90.0, -15.0),
+            "B": (205.0, -100.0, 64.0, -66.0, -74.0, 15.0)}
+TOOL_TILT_MAX_DEG = 25.0      # 工具（法蘭 z 軸）和鉛直向下的最大夾角 [deg]；設成 None 一律中止
 APPROACH_DZ = 0.08            # 下降距離 [m]（垂直）
 APPROACH_V = 0.05             # movel 工具速度 [m/s]
 APPROACH_A = 0.30             # movel 工具加速度 [m/s²]
@@ -92,8 +100,9 @@ TOOL_TIP_Z_MIN_M = six.TOOL_TIP_Z_MIN_M
 FLANGE_SPEED_MAX = six.FLANGE_SPEED_MAX
 
 # 六軸允許的絕對角度視窗：預設兩站的規劃範圍（含 SAFETY_MARGIN_DEG）外再放約 5°。改了 STATIONS 就要重新確認；設成 None 一律中止
-SAFE_MIN_DEG = (153.0, -115.0, 52.0, -84.0, -97.0, -22.0)
-SAFE_MAX_DEG = (207.0, -78.0, 99.0, -56.0, -83.0, 22.0)
+#   12/10 版規劃範圍（含餘裕）：J0 153～207、J1 −107.7～−82、J2 42～83.6、J3 −80～−48、J4 −92～−72、J5 −17～17
+SAFE_MIN_DEG = (148.0, -113.0, 37.0, -85.0, -97.0, -22.0)
+SAFE_MAX_DEG = (212.0, -77.0, 89.0, -43.0, -67.0, 22.0)
 
 PAYLOAD_KG = six.PAYLOAD_KG   # 1.30（FT300、夾爪、3D 相機）；教導器負載須相同
 FULL_CYCLE_VMIN = 0.01        # 全週期回歸只用 |qd| 大於此值的樣本 [rad/s]
@@ -107,6 +116,12 @@ OUTPUT_DIR = six.OUTPUT_DIR
 
 def flange_pos(q_deg):
     return six.fk_frames([math.radians(x) for x in q_deg])[6][:3, 3].copy()
+
+
+def tool_tilt_deg(q_deg):
+    """工具（法蘭 z 軸）和鉛直向下的夾角 [deg]：0 = 垂直朝下。"""
+    z = six.fk_frames([math.radians(x) for x in q_deg])[6][:3, 2]
+    return math.degrees(math.acos(max(-1.0, min(1.0, -float(z[2])))))
 
 
 def lowered_pose(q_up_deg, dz, tol=1e-9, max_iter=50):
@@ -247,18 +262,16 @@ def max_joint_speed_movel(m, v=APPROACH_V, n=21):
 
 def safety_check(moves, poses, safe_min=SAFE_MIN_DEG, safe_max=SAFE_MAX_DEG, margin_deg=SAFETY_MARGIN_DEG,
                  flange_z_min=FLANGE_Z_MIN_M, tip_z_min=TOOL_TIP_Z_MIN_M, flange_speed_max=FLANGE_SPEED_MAX,
-                 qd_max=QD_MAX, start_vel=START_MOVEJ_VEL):
+                 qd_max=QD_MAX, start_vel=START_MOVEJ_VEL, tilt_max_deg=TOOL_TILT_MAX_DEG):
     """
     回傳 (ok, lines, (lo, hi))。
     1. 各軸速度：movej 定速段、movel（工具速度換算）、開始的慢速 movej，都 ≤ qd_max。
     2. 六軸絕對角度：所有路徑取樣點外推 margin_deg，須在 SAFE_MIN/MAX 內；未設定一律 FAIL。
     3. 每段路徑上的法蘭高度、工具尖端高度；movej 以定速段速度、movel 以工具速度算法蘭線速度。
-    4. 取放兩站的上方姿態工具朝下一致（J4 相同、J1+J2+J3 相同），下方姿態 IK 有解。
+    4. 工具方向：所有路徑取樣點（含上方、下方姿態與搬運路徑）工具和鉛直向下的夾角 ≤ tilt_max_deg；未設定一律 FAIL。
+       下方姿態 IK 有解（plan_pick_place 解不出來會直接丟例外）。
     """
     lines, ok = [], True
-    A, B = poses["A_up"], poses["B_up"]
-    if abs(A[4] - B[4]) > 1e-6 or abs((A[1] + A[2] + A[3]) - (B[1] + B[2] + B[3])) > 1e-6:
-        ok = False; lines.append("[FAIL] A、B 上方姿態的工具方向不同（J4 或 J1+J2+J3 不同）")
     vj = max([max(abs(x) for x in m["qd_plateau"]) for m in moves if m["kind"] == "movej"] + [start_vel])
     vl = max([float(max_joint_speed_movel(m).max()) for m in moves if m["kind"] == "movel"] + [0.0])
     good = max(vj, vl) <= qd_max
@@ -277,6 +290,13 @@ def safety_check(moves, poses, safe_min=SAFE_MIN_DEG, safe_max=SAFE_MAX_DEG, mar
             if qd is not None:
                 vfl = max(vfl, six.flange_speed(qq, qd))
     vfl = max(vfl, APPROACH_V)
+    tilt = max(tool_tilt_deg(p) for p in pts)
+    if tilt_max_deg is None:
+        ok = False; lines.append(f"[FAIL] 工具斜角上限未設定（規劃路徑最大 {tilt:.1f}°）")
+    else:
+        good = tilt <= tilt_max_deg
+        ok &= good
+        lines.append(f"[{'OK' if good else 'FAIL'}] 工具和鉛直向下的最大夾角 {tilt:.1f}°（須 <= {tilt_max_deg}°）")
     lo = [min(p[j] for p in pts) - margin_deg for j in range(6)]
     hi = [max(p[j] for p in pts) + margin_deg for j in range(6)]
     for j in range(6):
@@ -400,7 +420,8 @@ def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, po
     1. 搬運段定速段：每軸、每方向抓到的段數 = 規劃的搬運次數；每段 target_qd 和規劃的定速段速度相差 < qd_rel_tol。
        （程式靠「target_qd 固定」找定速段；抓不到就表示控制器的 movej 速度曲線不是規劃的梯形。）
     2. 取放停留姿態：A、B 下方停留時的實際角度和程式 IK 算的下方姿態相差 < pose_tol_deg（控制器選的 IK 解相同）。
-    3. 下降、上升是垂直的：在兩站附近、低於上方高度的樣本，法蘭水平偏移 < xy_tol_m。
+    3. 下降、上升是垂直的：在兩站附近、低於上方高度、而且 J0 停在該站角度（movel 時 J0 不動）的樣本，
+       法蘭水平偏移 < xy_tol_m。（只看高度會把「往較低一站搬運」的開頭也算進來。）
     """
     D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
     lines, ok = [], True
@@ -427,7 +448,8 @@ def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, po
     for name in ("A", "B"):
         up, dn = np.array(flange_pos(poses[name + "_up"])), np.array(flange_pos(poses[name + "_down"]))
         near = np.linalg.norm(P[:, :2] - up[:2], axis=1) < 0.05
-        low = near & (P[:, 2] < up[2] - 0.005)
+        j0_here = np.abs(np.degrees(Q[:, 0]) - poses[name + "_up"][0]) < 0.05
+        low = near & j0_here & (P[:, 2] < up[2] - 0.005)
         still = low & (np.abs(TQD).max(axis=1) < 1e-4) & (P[:, 2] < dn[2] + 0.005)
         if still.sum() == 0:
             ok = False; lines.append(f"[FAIL] {name} 找不到下方停留的樣本"); continue

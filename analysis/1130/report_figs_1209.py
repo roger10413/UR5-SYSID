@@ -27,7 +27,10 @@ plt.rcParams["axes.unicode_minus"] = False
 D = r"F:\cluade_code\ur5\data_1130"
 OUT = r"F:\cluade_code\ur5\analysis_1130"; os.makedirs(OUT, exist_ok=True)
 SIXQ = six.POSES["SIX"]["q_deg"]
-WP = pp.transfer_windows()
+# 11/30 上機用的站點（robot/ur5_pick_place_ident.py 12/10 起改成機台上下料的新站點，分析 11/30 資料要固定用這組）
+STATIONS_1130 = {"A": (160.0, -84.63, 58.94, -64.31, -90.0, -15.0),
+                 "B": (200.0, -103.62, 76.29, -62.67, -90.0, 15.0)}
+WP = pp.transfer_windows(stations=STATIONS_1130)
 WS = six.window_bounds(SIXQ)
 JOINTS = (0, 1, 2, 5)
 C = dict(warm="#9e9e9e", six="#1f77b4", pick="#ff7f0e")

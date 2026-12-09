@@ -21,7 +21,10 @@ PF = glob.glob(os.path.join(D, "PICK", "pick_place_p130_full_*", "*.csv"))[0]
 WQ = sorted(glob.glob(os.path.join(D, "WARMUP", "six_warmup_quick_*", "block_*.csv")))
 WF = sorted(glob.glob(os.path.join(D, "WARMUP", "six_warmup_full_*", "block_*.csv")))
 SIXQ = six.POSES["SIX"]["q_deg"]
-W = pp.transfer_windows()
+# 11/30 上機用的站點（robot/ur5_pick_place_ident.py 12/10 起改成機台上下料的新站點，分析 11/30 資料要固定用這組）
+STATIONS_1130 = {"A": (160.0, -84.63, 58.94, -64.31, -90.0, -15.0),
+                 "B": (200.0, -103.62, 76.29, -62.67, -90.0, 15.0)}
+W = pp.transfer_windows(stations=STATIONS_1130)
 
 
 def fit_range(segs, lo, hi):
@@ -38,14 +41,14 @@ def fit_range(segs, lo, hi):
 if __name__ == "__main__":
     print("== 1. 動作檢查")
     for name, path, stage in (("QUICK", PQ, "QUICK"), ("FULL", PF, "FULL")):
-        moves, poses = pp.plan_pick_place(pp.stage_speeds(stage))
+        moves, poses = pp.plan_pick_place(pp.stage_speeds(stage), stations=STATIONS_1130)
         ok, lines = pp.run_check(path, moves, poses, W)
         print(f"-- {name}：{'全部 OK' if ok else '有 FAIL'}")
         print("\n".join("   " + l for l in lines))
 
     print("\n== 2. 上機的 program.script 和目前程式是否相同")
     for name, path, stage in (("QUICK", PQ, "QUICK"), ("FULL", PF, "FULL")):
-        moves, poses = pp.plan_pick_place(pp.stage_speeds(stage))
+        moves, poses = pp.plan_pick_place(pp.stage_speeds(stage), stations=STATIONS_1130)
         mine = pp.build_urscript(moves, poses).strip()
         theirs = open(os.path.join(os.path.dirname(path), "program.script"), encoding="utf-8").read().strip()
         print(f"   {name}：{'相同' if mine == theirs else '不同'}")

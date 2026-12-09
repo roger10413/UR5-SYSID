@@ -3,8 +3,9 @@
 取放情境鑑別（robot/ur5_pick_place_ident.py）的離線測試。
 執行：python -m unittest tests.test_pick_place_offline -v
 
-1. 幾何：下方姿態 IK（法蘭水平位置、姿態不變，高度降 APPROACH_DZ）、預設兩站同高、工具朝下一致。
-2. 規劃：動作順序、movej 定速段速度、定速窗口落在最高速度的定速段內、整數馬達圈；FULL 時間與速度上限。
+1. 幾何：下方姿態 IK（法蘭水平位置、姿態不變，高度降 APPROACH_DZ）、預設兩站（A 料盤工具垂直、B 斜治具）同高、六軸都動。
+2. 規劃：動作順序、movej 定速段速度、六軸的定速窗口都落在最高速度的定速段內、整數馬達圈且 ≥ 3 圈；
+   FULL 時間與速度上限；工具斜角上限（超過或未設定都中止）。
 3. URScript：只含 ASCII、movej/movel 數量。
 4. 名目剛體模型 = 模擬用的 Newton-Euler 扣掉轉子。
 5. 模擬取放（剛體 + 已知摩擦）：搬運段定速分析算回 B、Tc；全週期回歸算回 B、Tc、轉子。
@@ -41,14 +42,21 @@ class Geometry(unittest.TestCase):
             R1 = pp.six.fk_frames(np.radians(dn))[6][:3, :3]
             self.assertLess(np.abs(R0 - R1).max(), 1e-9)
 
-    def test_default_stations_same_height_tool_down(self):
+    def test_default_stations_machine_tending(self):
         A, B = pp.STATIONS["A"], pp.STATIONS["B"]
-        self.assertAlmostEqual(pp.flange_pos(A)[2], pp.flange_pos(B)[2], places=3)
+        self.assertAlmostEqual(pp.flange_pos(A)[2], pp.flange_pos(B)[2], delta=0.005)   # 兩站同高
+        self.assertAlmostEqual(pp.tool_tilt_deg(A), 0.0, delta=1e-4)                     # A：料盤，工具垂直朝下
+        self.assertGreater(pp.tool_tilt_deg(B), 10.0)                                   # B：斜治具
+        self.assertLessEqual(pp.tool_tilt_deg(B), pp.TOOL_TILT_MAX_DEG)
+        for j in range(6):
+            self.assertGreaterEqual(abs(B[j] - A[j]), 15.0, f"J{j} 搬運行程太小")       # 六軸都動
         for q in (A, B):
-            self.assertAlmostEqual(q[1] + q[2] + q[3], -90.0, places=6)
-            self.assertEqual(q[4], -90.0)
-            R = pp.six.fk_frames(np.radians(q))[6][:3, :3]
-            self.assertAlmostEqual(R[2, 2], -1.0, places=6)          # 法蘭 z 軸朝下
+            self.assertGreaterEqual(math.hypot(*pp.flange_pos(q)[:2]), 0.30)          # 不在底座正上方
+
+    def test_tool_tilt(self):
+        self.assertAlmostEqual(pp.tool_tilt_deg((180, -90, 70, -70, -90, 0)), 0.0, delta=1e-4)
+        self.assertAlmostEqual(pp.tool_tilt_deg((180, -90, 70, -70, -70, 0)), 20.0, delta=1e-4)    # J4 側傾 20°
+        self.assertAlmostEqual(pp.tool_tilt_deg((180, -90, 70, -60, -90, 0)), 10.0, delta=1e-4)    # 前後傾 10°
 
 
 class Plan(unittest.TestCase):
@@ -68,17 +76,17 @@ class Plan(unittest.TestCase):
 
     def test_windows_inside_plateau(self):
         W = pp.transfer_windows()
-        self.assertIsNone(W[3]); self.assertIsNone(W[4])               # J3、J4 量不到
         rev = 360.0 / pp.GEAR_RATIO
         A, B = pp.STATIONS["A"], pp.STATIONS["B"]
         lead = math.radians(max(abs(b - a) for a, b in zip(A, B)))
         vmax, acc = max(pp.TRANSFER_SPEEDS), pp.TRANSFER_ACCEL
         f = (vmax ** 2 / (2 * acc) + vmax * pp.SETTLE_TIME) / lead
-        for j in (0, 1, 2, 5):
+        for j in range(6):                                              # 六軸都有窗口
+            self.assertIsNotNone(W[j], f"J{j}")
             lo, hi = W[j]
             n = (hi - lo) / rev
             self.assertAlmostEqual(n, round(n), places=6)
-            self.assertGreaterEqual(round(n), 1)
+            self.assertGreaterEqual(round(n), 3, f"J{j}")
             lam = sorted(((x - A[j]) / (B[j] - A[j]) for x in (lo, hi)))
             self.assertGreaterEqual(lam[0], f - 1e-9); self.assertLessEqual(lam[1], 1 - f + 1e-9)
 
@@ -99,6 +107,15 @@ class Plan(unittest.TestCase):
             moves, poses = pp.plan_pick_place(pp.stage_speeds(st))
             ok, lines, _ = pp.safety_check(moves, poses)
             self.assertTrue(ok, st + "\n" + "\n".join(lines))
+
+    def test_tool_tilt_limit_refuses(self):
+        moves, poses = pp.plan_pick_place([0.05])
+        ok, lines, _ = pp.safety_check(moves, poses, *OPEN, tilt_max_deg=15.0)            # B 斜 19.9° > 15°
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("[FAIL] 工具和鉛直向下的最大夾角") for l in lines))
+        ok, lines, _ = pp.safety_check(moves, poses, *OPEN, tilt_max_deg=None)             # 未設定一律中止
+        self.assertFalse(ok)
+        self.assertTrue(any("工具斜角上限未設定" in l for l in lines))
 
     def test_too_fast_refuses(self):
         moves, poses = pp.plan_pick_place([0.40])
@@ -141,26 +158,23 @@ class SimPickPlace(unittest.TestCase):
 
     def test_transfer_recovers_friction(self):
         r = pp.analyze_transfer(self.D, self.W)
-        for j in (0, 1, 2, 5):
+        for j in range(6):                                              # 六軸都算得回來
             self.assertEqual((r[j]["n_pos"], r[j]["n_neg"]), (3, 3), f"J{j}")
             self.assertAlmostEqual(r[j]["B"] / sim.B_TRUE[j], 1.0, delta=0.01, msg=f"J{j} B")
             self.assertAlmostEqual(r[j]["Tc"] / sim.TC_TRUE[j], 1.0, delta=0.01, msg=f"J{j} Tc")
-        for j in (3, 4):
-            self.assertIn("skip", r[j])
 
     def test_full_cycle_recovers(self):
         r = pp.analyze_full_cycle(self.D, sim.TOOL_KG, step=3)
-        for j in (0, 1, 2, 3, 5):
+        for j in range(6):                                              # J4 現在也會動
             self.assertAlmostEqual(r[j]["B"] / sim.B_TRUE[j], 1.0, delta=0.02, msg=f"J{j} B")
             self.assertAlmostEqual(r[j]["Tc"] / sim.TC_TRUE[j], 1.0, delta=0.02, msg=f"J{j} Tc")
             self.assertAlmostEqual(r[j]["J_r"] / sim.ROTOR[j], 1.0, delta=0.1, msg=f"J{j} J_r")
-        self.assertIn("skip", r[4])
 
     def test_run_check_ok(self):
         moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
         ok, lines = pp.run_check(self.D, moves, poses, self.W)
         self.assertTrue(ok, "\n".join(lines))
-        self.assertEqual(sum(l.startswith("[OK] J") for l in lines), 4)
+        self.assertEqual(sum(l.startswith("[OK] J") for l in lines), 6)
 
     def test_run_check_catches_wrong_pose_and_speed(self):
         moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
@@ -174,7 +188,10 @@ class SimPickPlace(unittest.TestCase):
 
     def test_summary(self):
         lines = pp.summary_lines(pp.analyze_transfer(self.D, self.W), {}, self.W)
-        self.assertTrue(any(l.startswith("J3") and "沒有定速窗口" in l for l in lines))
+        for j in range(6):
+            row = [l for l in lines if l.startswith(f"J{j}")]
+            self.assertEqual(len(row), 1)
+            self.assertNotIn("沒有定速窗口", row[0])
 
 
 if __name__ == "__main__":
