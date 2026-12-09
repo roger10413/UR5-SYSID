@@ -1,6 +1,7 @@
 # 取放情境鑑別（robot/ur5_pick_place_ident.py）的動作動畫：不連線、不動手臂
 #   用 sim_pick_place.trajectory 產生和上機相同的關節軌跡，以官方 DH 畫出手臂（左：3D；右：各軸角度變化）。
-#   執行：python analysis/six_axis/anim_pick_place.py [QUICK|MID|FULL] [倍速]
+#   手臂依 URDF 尺寸用圓柱組成 UR5 外型，各軸關節外殼的顏色和右邊的角度曲線相同。
+#   執行：python analysis/six_axis/anim_pick_place.py [QUICK|MID|FULL] [倍速] [輸出.gif] [--still 樣本秒數]
 import os, sys, math
 import numpy as np
 import matplotlib
@@ -61,7 +62,64 @@ def points(q):
     return P, tip
 
 
-def main(stage="QUICK", speedup=3.0, fps=15, out=None):
+# UR5 外型：依官方 URDF 尺寸用圓柱組成（沒有網格檔）。
+#   DH 座標系 k 的 z 軸是 J(k) 的轉軸；DH 把肩、肘的側向偏移併成 d4，這裡依 URDF 拆回：
+#   上臂在肩軸方向偏 0.13585 m，前臂偏 0.01615 m（= 0.13585 − 0.1197），J3 外殼到 d4 = 0.10915 m 為止。
+SHOULDER_OFS, FOREARM_OFS = 0.13585, 0.01615
+LINK_COLOR, TOOL_COLOR = "#c9ced6", "#4d4d4d"
+LIGHT = np.array([0.4, -0.6, 0.7]) / np.linalg.norm([0.4, -0.6, 0.7])
+
+
+def ur5_parts(q):
+    """回傳 [(起點, 終點, 半徑, 顏色, 關節編號或 None)]，關節外殼的顏色和右邊各軸曲線相同。"""
+    F = pp.six.fk_frames(q)
+    O = [f[:3, 3] for f in F]
+    Z = [f[:3, 2] for f in F]
+
+    def seg(k, s0, s1):                               # 沿 J(k) 轉軸、相對 DH 原點 O_k 的一段
+        return O[k] + s0 * Z[k], O[k] + s1 * Z[k]
+
+    parts = [
+        (*seg(0, 0.0, pp.six.cv.DH_D[0] + 0.03), 0.075, COLORS[0], 0),            # J0 底座
+        (*seg(1, -0.005, SHOULDER_OFS + 0.01), 0.075, COLORS[1], 1),             # J1 肩
+        (O[1] + SHOULDER_OFS * Z[1], O[2] + SHOULDER_OFS * Z[1], 0.045, LINK_COLOR, None),   # 上臂
+        (*seg(2, FOREARM_OFS - 0.01, SHOULDER_OFS + 0.01), 0.062, COLORS[2], 2),  # J2 肘
+        (O[2] + FOREARM_OFS * Z[2], O[3] + FOREARM_OFS * Z[2], 0.038, LINK_COLOR, None),     # 前臂
+        (*seg(3, FOREARM_OFS - 0.01, pp.six.cv.DH_D[3] + 0.045), 0.045, COLORS[3], 3),       # J3 腕 1
+        (*seg(4, -0.012, pp.six.cv.DH_D[4] + 0.045), 0.045, COLORS[4], 4),        # J4 腕 2
+        (*seg(5, -0.005, pp.six.cv.DH_D[5]), 0.045, COLORS[5], 5),                # J5 腕 3（到法蘭）
+        (*seg(6, 0.0, TOOL), 0.035, TOOL_COLOR, None),                            # 工具
+    ]
+    return parts
+
+
+def cylinder_faces(p0, p1, r, n=18):
+    """圓柱的側面四邊形與兩端圓面（3D 多邊形清單）及各面法向量。"""
+    ax_ = p1 - p0
+    L = np.linalg.norm(ax_)
+    u = ax_ / L
+    a = np.array([1.0, 0, 0]) if abs(u[0]) < 0.9 else np.array([0, 1.0, 0])
+    e1 = np.cross(u, a); e1 /= np.linalg.norm(e1)
+    e2 = np.cross(u, e1)
+    th = np.linspace(0, 2 * np.pi, n + 1)
+    ring = np.array([np.cos(t) * e1 + np.sin(t) * e2 for t in th])
+    faces, normals = [], []
+    for i in range(n):
+        faces.append([p0 + r * ring[i], p0 + r * ring[i + 1], p1 + r * ring[i + 1], p1 + r * ring[i]])
+        normals.append(0.5 * (ring[i] + ring[i + 1]))
+    faces.append([p0 + r * v for v in ring[:-1]]); normals.append(-u)
+    faces.append([p1 + r * v for v in ring[:-1]]); normals.append(u)
+    return faces, np.array(normals)
+
+
+def shaded(color, normals):
+    from matplotlib.colors import to_rgb
+    c = np.array(to_rgb(color))
+    k = 0.55 + 0.45 * np.clip(normals @ LIGHT, 0, 1)
+    return [tuple(np.clip(c * x, 0, 1)) for x in k]
+
+
+def main(stage="QUICK", speedup=3.0, fps=15, out=None, still=None):
     moves, poses = pp.plan_pick_place(pp.stage_speeds(stage))
     T, Q, QD, _ = spp.trajectory(moves, poses)
     lab = phase_labels(moves, poses)
@@ -76,16 +134,19 @@ def main(stage="QUICK", speedup=3.0, fps=15, out=None):
     axs = [fig.add_subplot(gs[j, 1]) for j in range(6)]
 
     # 3D：桌面、取放點、工具尖端路徑
+    # 站點、路徑用黑灰色，避免和各軸顏色混淆
     ax.plot(tips[:, 0], tips[:, 1], tips[:, 2], color="0.75", lw=1)
     for name in ("A", "B"):
         P, tip = points(np.radians(poses[name + "_down"]))
-        ax.scatter(*tip, s=60, marker="s", color="#2ca02c" if name == "A" else "#d62728")
-        ax.text(tip[0], tip[1], tip[2] - 0.07, f"{name}（{'取' if name == 'A' else '放'}）", ha="center")
-    ax.scatter(0, 0, 0, s=80, color="k")
-    ax.text(0, 0, -0.07, "底座", ha="center")
-    arm, = ax.plot([], [], [], "-o", color="#1f77b4", lw=4, ms=5)
-    tool, = ax.plot([], [], [], "-", color="0.35", lw=3)
-    trail, = ax.plot([], [], [], color="#ff7f0e", lw=1.5)
+        ax.scatter(*tip, s=60, marker="s", color="k" if name == "A" else "w", edgecolors="k")
+        ax.text(tip[0], tip[1], tip[2] - 0.08, f"{name}（{'取' if name == 'A' else '放'}）", ha="center")
+    trail, = ax.plot([], [], [], color="k", lw=1.2)
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    bodies = []
+    labels = [ax.text(0, 0, 0, f"J{j}", color=COLORS[j], fontsize=12, fontweight="bold", ha="center",
+                      va="center", zorder=1000,       # 3D 圓柱會依深度重設 zorder，標籤要壓在最上面
+                      bbox=dict(boxstyle="round,pad=0.15", fc="white", ec=COLORS[j], lw=1))
+              for j in range(6)]
     allp = np.vstack([np.vstack([points(q)[0], points(q)[1][None]]) for q in Q[::50]] + [np.zeros((1, 3))])
     c = 0.5 * (allp.min(0) + allp.max(0)); h = 0.5 * (allp.max(0) - allp.min(0)).max() + 0.05
     ax.set_xlim(c[0] - h, c[0] + h); ax.set_ylim(c[1] - h, c[1] + h); ax.set_zlim(0.0, 2 * h)
@@ -125,16 +186,34 @@ def main(stage="QUICK", speedup=3.0, fps=15, out=None):
 
     def update(i):
         k = idx[i]
-        P, tip = points(Q[k])
-        arm.set_data(P[:, 0], P[:, 1]); arm.set_3d_properties(P[:, 2])
-        tool.set_data([P[6, 0], tip[0]], [P[6, 1], tip[1]]); tool.set_3d_properties([P[6, 2], tip[2]])
+        for b in bodies:
+            b.remove()
+        bodies.clear()
+        for p0, p1, r, col, j in ur5_parts(Q[k]):
+            faces, nrm = cylinder_faces(p0, p1, r)
+            pc = Poly3DCollection(faces, facecolors=shaded(col, nrm), edgecolors="none")
+            ax.add_collection3d(pc)
+            bodies.append(pc)
+            if j is not None:                         # 標籤放在外殼的外側端，避免被連桿擋住
+                u = (p1 - p0) / np.linalg.norm(p1 - p0)
+                pos = {0: 0.5 * (p0 + p1) + np.array([-0.16, 0.0, 0.0]),
+                       4: 0.5 * (p0 + p1) + np.array([0.0, 0.0, 0.10]),
+                       5: 0.5 * (p0 + p1) + np.array([0.11, 0.0, 0.0])}.get(j, p1 + 0.06 * u)
+                labels[j].set_position_3d(pos)
         tr = tips[: max(1, k // 5)]
         trail.set_data(tr[:, 0], tr[:, 1]); trail.set_3d_properties(tr[:, 2])
         for c in cur:
             c.set_xdata([T[k], T[k]])
         title.set_text(f"t = {T[k]:5.1f} s　{lab[k]}")
-        return [arm, tool, trail, title] + cur
+        return bodies + labels + [trail, title] + cur
 
+    if still is not None:                             # 只輸出單張靜態圖（檢查外型用）
+        i = int(np.argmin(np.abs(T[idx] - still)))
+        update(i)
+        out = out or os.path.join(os.environ.get("TEMP", "."), f"pick_place_{stage.lower()}_still.png")
+        fig.savefig(out, dpi=100)
+        plt.close(fig)
+        return out, T[-1]
     anim = FuncAnimation(fig, update, frames=len(idx), interval=1000 / fps, blit=False)
     out = out or os.path.join(os.environ.get("TEMP", "."), f"pick_place_{stage.lower()}.gif")
     anim.save(out, writer=PillowWriter(fps=fps))
@@ -144,8 +223,12 @@ def main(stage="QUICK", speedup=3.0, fps=15, out=None):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    st = sys.argv[1] if len(sys.argv) > 1 else "QUICK"
-    sp = float(sys.argv[2]) if len(sys.argv) > 2 else 3.0
-    out = sys.argv[3] if len(sys.argv) > 3 else None
-    p, dur = main(st, sp, out=out)
+    args = [a for a in sys.argv[1:]]
+    still = None
+    if "--still" in args:
+        k = args.index("--still"); still = float(args[k + 1]); del args[k:k + 2]
+    st = args[0] if len(args) > 0 else "QUICK"
+    sp = float(args[1]) if len(args) > 1 else 3.0
+    out = args[2] if len(args) > 2 else None
+    p, dur = main(st, sp, out=out, still=still)
     print(p, f"{dur:.1f} s")
