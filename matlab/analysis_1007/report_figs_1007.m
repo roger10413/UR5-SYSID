@@ -4,9 +4,9 @@
 %   fig_accel_profile.png       定加速度實驗軌跡（指令/實測速度、爬升段標示）
 % ============================================================
 clear; clc; close all;
-addpath(fullfile(fileparts(mfilename('fullpath')), '..', 'constvel'));   % 定速法共用函式（原 D:\plot）
+addpath(fullfile(fileparts(mfilename('fullpath')), '..', 'constvel'));   % 定速法共用函式（原 F:\plot）
 FS = 125; N_GEAR = 101; KT = 0.1350; KT_OUT = KT * N_GEAR;
-base = 'D:\cluade_code\ur5\';
+base = 'F:\cluade_code\ur5\';
 out_dir = fullfile(base, sprintf('report_figs_%s', datestr(now, 'yyyymmdd_HHMMSS')));
 mkdir(out_dir);
 

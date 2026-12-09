@@ -4,7 +4,7 @@
       所有資料只用「0.05 以上、取放也有的速度檔」，同一組速度才能比（摩擦曲線是彎的，B 隨速度範圍變）。
 圖 2：摩擦曲線 τ_f(v) = (τ(+v) − τ(−v)) / 2，六軸定速與取放的定速段放在同一張（同一個找定速段的函式）。
       誤差棒 = 同一速度先升、後降兩段之間的差 / 2。
-輸出：D:\\cluade_code\\ur5\\analysis_1130\\w1209_fig*.png，並印出表格數字。
+輸出：F:\\cluade_code\\ur5\\analysis_1130\\w1209_fig*.png，並印出表格數字。
 """
 import os, sys, glob, json
 from datetime import datetime
@@ -24,8 +24,8 @@ from pick_place_1130 import fit_range  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft JhengHei", "Microsoft YaHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
-D = r"D:\cluade_code\ur5\data_1130"
-OUT = r"D:\cluade_code\ur5\analysis_1130"; os.makedirs(OUT, exist_ok=True)
+D = r"F:\cluade_code\ur5\data_1130"
+OUT = r"F:\cluade_code\ur5\analysis_1130"; os.makedirs(OUT, exist_ok=True)
 SIXQ = six.POSES["SIX"]["q_deg"]
 WP = pp.transfer_windows()
 WS = six.window_bounds(SIXQ)

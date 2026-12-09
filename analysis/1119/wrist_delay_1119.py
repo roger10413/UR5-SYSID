@@ -8,8 +8,8 @@ import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 
-D = r"D:\cluade_code\ur5\data_1119"
-OUT = r"D:\cluade_code\ur5\analysis_1119"
+D = r"F:\cluade_code\ur5\data_1119"
+OUT = r"F:\cluade_code\ur5\analysis_1119"
 K_AXIS = {1: 12.03, 3: 9.31, 4: 9.31, 5: 9.31}
 SHIFTS_MS = [0, 4, 8, 12, 16, 20, 24]
 RUNS = [(3, "diag_p130"), (4, "diag_p130"), (5, "diag_p130"), (1, "up_p130"), (1, "up_p231")]

@@ -3,9 +3,9 @@ import sys, json, math, socket
 socket.socket = None
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_j1_velocity_modulation_ident as v1
-R = json.load(open(r"D:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
+R = json.load(open(r"F:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
 K0 = v1.KT_OUT; G = 9.81; M = 1.008
 ORDER = [4, 0, 3, 1, 5, 2]                       # 1Hz×0.02, 1Hz×0.04, 2Hz×0.02, 2Hz×0.04, 3Hz×0.027, 3Hz×0.04
 LAB = {i: f"{f:.0f} Hz×{a}" for i, (f, a) in enumerate(v1.CONDITIONS)}
@@ -93,4 +93,4 @@ for dm in (0.10, 0.15, 0.20, 0.25):
     print(f"  幾何 d = {dm*1000:.0f} mm：ρ = {rho:.4f}，m ρ² = {M*rho**2:.4f}，m g h = {M*G*h:.3f} N·m/rad，m g x = {M*G*x:.3f} N·m")
 rho_e, h_e, x_e = geo(d_e)
 out.update(Jm_d=Jm_d, z_e=z_e, d_e=d_e, rho=rho_e, h=h_e, x=x_e, dS=dS.tolist(), dSm=dSm.tolist(), lv=lv, lt=lt, fr=fr_)
-json.dump(out, open(r"D:\cluade_code\ur5\analysis_1112\j1_1112_b.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+json.dump(out, open(r"F:\cluade_code\ur5\analysis_1112\j1_1112_b.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)

@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
 
-SRC = r"D:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018\six_velmod_six_p130_full_20261126_092018.csv"
+SRC = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018\six_velmod_six_p130_full_20261126_092018.csv"
 OUT = os.path.join(os.path.dirname(SRC), "tm_as_current.csv")
 
 

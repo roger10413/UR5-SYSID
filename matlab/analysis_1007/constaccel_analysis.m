@@ -11,12 +11,12 @@
 % 另檢查：40 次重複的電流是否每次都一樣（漣波鎖定角度 → 重複無法平均掉）
 % ============================================================
 clear; clc; close all;
-addpath(fullfile(fileparts(mfilename('fullpath')), '..', 'constvel'));   % 定速法共用函式（原 D:\plot）
+addpath(fullfile(fileparts(mfilename('fullpath')), '..', 'constvel'));   % 定速法共用函式（原 F:\plot）
 FS = 125; N_GEAR = 101; KT = 0.1350; KT_OUT = KT * N_GEAR;
 ACC = [0.3 0.6 1.0 1.5 2.0]; V_PEAK = 0.15; V_MIN = 0.02; V_MAX_FRAC = 0.95;
 TRIM_START = 2; MATCH_TOL = 0.20; K_RIP = 15;
 
-base = 'D:\cluade_code\ur5\';
+base = 'F:\cluade_code\ur5\';
 acc_file = {[base 'constaccel_v2_neg_full_20260930_094314\constaccel_data_NEG.csv'], ...
             [base 'constaccel_v2_pos_full_20260930_094022\constaccel_data_POS.csv']};
 % 用於 B、Tc 與漣波模型的定速資料：兩組都試

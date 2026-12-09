@@ -9,8 +9,8 @@ ROBOT = r"F:\cluade_code\UR5-SYSID\robot"
 sys.path.insert(0, ROBOT)
 import importlib
 
-D = r"D:\cluade_code\ur5\data_1119"
-OUT = r"D:\cluade_code\ur5\analysis_1119"
+D = r"F:\cluade_code\ur5\data_1119"
+OUT = r"F:\cluade_code\ur5\analysis_1119"
 K_AXIS = {1: 12.03, 2: 12.10, 3: 9.31, 4: 9.31, 5: 9.31}   # 各軸換算比例（J3～J5 暫定）
 
 

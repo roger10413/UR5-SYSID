@@ -6,10 +6,10 @@
 % ============================================================
 clear; clc; close all;
 addpath(fullfile(fileparts(mfilename('fullpath'))));
-if exist('read_ur5_csv', 'file') ~= 2, addpath('D:\plot'); end
+if exist('read_ur5_csv', 'file') ~= 2, addpath('F:\plot'); end
 
 FS = 125; V_PEAK = 0.15;
-base = 'D:\cluade_code\ur5\';
+base = 'F:\cluade_code\ur5\';
 files = {[base 'constaccel_v2_pos_full_20260930_094022\constaccel_data_POS.csv'], ...
          [base 'constaccel_v2_neg_full_20260930_094314\constaccel_data_NEG.csv']};
 names = {'正轉', '反轉'}; dirs = [+1 -1];

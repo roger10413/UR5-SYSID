@@ -19,7 +19,7 @@ plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": 
                      "axes.edgecolor": "#c3c2b7", "axes.labelcolor": "#0b0b0b", "xtick.color": "#52514e",
                      "ytick.color": "#52514e", "grid.color": "#e1e0d9", "grid.linewidth": 0.8})
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = r"D:\cluade_code\ur5\analysis_1112"
+OUT = r"F:\cluade_code\ur5\analysis_1112"
 FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 DOCS = os.path.join(HERE, "..", "..", "docs", "report_1118"); os.makedirs(DOCS, exist_ok=True)
 INK, INK2, MUTED, GRAY = "#0b0b0b", "#52514e", "#8d8b83", "#b9b8b0"

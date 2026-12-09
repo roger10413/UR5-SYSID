@@ -4,7 +4,7 @@ socket.socket = None
 sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np
 from scipy.optimize import least_squares
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_tap_test_record as tp
 DT = 0.008
 NOTE = {"110802": "無", "111155": "亂敲", "111246": "FB", "111353": "FB 輕敲", "111624": "LR",
@@ -25,7 +25,7 @@ def fit(y, f0):
     r2 = 1 - 2 * best.cost / np.sum((y - y.mean()) ** 2)
     return f, s / np.sqrt(s ** 2 + (2 * np.pi * f) ** 2), r2
 out = {}
-for F in sorted(glob.glob(r"D:\cluade_code\ur5\data_1112\TAP\*\*.csv")):
+for F in sorted(glob.glob(r"F:\cluade_code\ur5\data_1112\TAP\*\*.csv")):
     stamp = F.split("_")[-1][:6]
     rows, col = tp._load_csv(F)
     t = col("timestamp"); acc = np.column_stack([col(f"tool_acc_{a}") for a in "xyz"])
@@ -62,4 +62,4 @@ for F in sorted(glob.glob(r"D:\cluade_code\ur5\data_1112\TAP\*\*.csv")):
         idx = np.flatnonzero(m); pk = [k for k in idx[1:-1] if P[k] > P[k-1] and P[k] >= P[k+1]]
         pk.sort(key=lambda k: -P[k])
         print(f"   {name:6s} 漢寧窗頻譜峰（0.8–45 Hz）: " + ", ".join(f"{fr[k]:.2f} ({P[k]/P[pk[0]]:.2f})" for k in pk[:4]))
-import json; json.dump(out, open(r"D:\cluade_code\ur5\analysis_1112\tap_fit_1112.json", "w"), indent=1)
+import json; json.dump(out, open(r"F:\cluade_code\ur5\analysis_1112\tap_fit_1112.json", "w"), indent=1)

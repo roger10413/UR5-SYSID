@@ -3,10 +3,10 @@ import sys, os, glob, json, csv, socket
 socket.socket = None
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_j2_const_velocity_ident as c2
 import ur5_j2_velocity_modulation_ident as v2
-D = r"D:\cluade_code\ur5\data_1112\J2"
+D = r"F:\cluade_code\ur5\data_1112\J2"
 one = lambda p: (lambda f: (f[0] if len(f) == 1 else (_ for _ in ()).throw(AssertionError(f))))(glob.glob(p))
 K = c2.KT_OUT
 lo, hi = c2.window_bounds_deg(c2.POSES["UP"]["center_deg"], 6, c2.GEAR_RATIO)

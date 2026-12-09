@@ -64,5 +64,5 @@ fig.suptitle("敲擊位置（手臂朝上 UP）：橡膠槌輕敲，手臂看得
 fig.text(0.01, 0.01, "輕敲那一次：同一個位置、同一個方向，改用手掌隔一條折起來的毛巾輕拍。"
          "尺寸取自官方 DH，工具、紙杯為示意。", ha="left", va="bottom", fontsize=10.5, color="#555555")
 fig.tight_layout(rect=(0, 0.03, 1, 0.95))
-fig.savefig(r"D:\cluade_code\ur5\analysis_1112\w1112_tap_where.png", dpi=150)
+fig.savefig(r"F:\cluade_code\ur5\analysis_1112\w1112_tap_where.png", dpi=150)
 print("ok")

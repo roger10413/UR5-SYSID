@@ -93,7 +93,7 @@ def save(rows, path):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    out = sys.argv[1] if len(sys.argv) > 1 else r"D:\cluade_code\ur5\six_axis_anim"
+    out = sys.argv[1] if len(sys.argv) > 1 else r"F:\cluade_code\ur5\six_axis_anim"
     os.makedirs(out, exist_ok=True)
     for mode in ("CONSTVEL", "VELMOD"):
         save(build(mode), os.path.join(out, f"traj_six_{mode.lower()}_full.csv"))

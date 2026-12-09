@@ -22,7 +22,7 @@ plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": 
                      "axes.edgecolor": "#c3c2b7", "axes.labelcolor": "#0b0b0b", "xtick.color": "#52514e",
                      "ytick.color": "#52514e", "grid.color": "#e1e0d9", "grid.linewidth": 0.8})
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = r"D:\cluade_code\ur5\analysis_1119"
+OUT = r"F:\cluade_code\ur5\analysis_1119"
 FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 DOCS = os.path.join(HERE, "..", "..", "docs", "report_1125"); os.makedirs(DOCS, exist_ok=True)
 INK, INK2, MUTED, GRAY = "#0b0b0b", "#52514e", "#8d8b83", "#b9b8b0"
@@ -31,7 +31,7 @@ KT = 13.64                                             # 文獻值 101 × 0.135�
 K1, K2, KW = 12.03, 12.10, 9.31                        # J1、J2 砝碼校正；手腕暫用 101 × 0.0922（Kovincic 2019）
 S1 = K1 / KT
 
-A12 = json.load(open(r"D:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
+A12 = json.load(open(r"F:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
 R = json.load(open(os.path.join(OUT, "analyze_1119.json"), encoding="utf-8"))   # 已換成各軸換算比例
 
 
@@ -255,7 +255,7 @@ def spec(paths):
 
 
 g = lambda base, s: glob.glob(os.path.join(base, f"*{s}", "*.csv"))[0]
-U, Dg = r"D:\cluade_code\ur5\data_1112\TAP", r"D:\cluade_code\ur5\data_1119\TAP"
+U, Dg = r"F:\cluade_code\ur5\data_1112\TAP", r"F:\cluade_code\ur5\data_1119\TAP"
 cases = (("前後敲", [g(U, "111246"), g(U, "111353")], [g(Dg, "085527")]),
          ("左右敲", [g(U, "111624")], [g(Dg, "085743")]))
 fig, axs = plt.subplots(1, 2, figsize=(12.5, 4.8))

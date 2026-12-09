@@ -3,10 +3,10 @@ import sys, os, glob, json, math, socket
 socket.socket = None
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_j2_velocity_modulation_ident as v2
 import io, contextlib
-D = r"D:\cluade_code\ur5\data_1112\J2"; K = v2.KT_OUT; G = 9.81; M = 1.008
+D = r"F:\cluade_code\ur5\data_1112\J2"; K = v2.KT_OUT; G = 9.81; M = 1.008
 def one(p):
     f = glob.glob(p); assert len(f) == 1, (p, f); return f[0]
 def tm_fit_full(cs, tm, tqdd, tq, q):

@@ -25,8 +25,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 12,
                      "axes.edgecolor": "#c3c2b7", "axes.labelcolor": "#0b0b0b", "xtick.color": "#52514e",
                      "ytick.color": "#52514e", "grid.color": "#e1e0d9", "grid.linewidth": 0.8})
-DATA = r"D:\cluade_code\ur5\data_1105"
-OUT = r"D:\cluade_code\ur5\analysis_1105"
+DATA = r"F:\cluade_code\ur5\data_1105"
+OUT = r"F:\cluade_code\ur5\analysis_1105"
 FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 INK, INK2, MUTED, GRAY = "#0b0b0b", "#52514e", "#8d8b83", "#b9b8b0"
 ORANGE, BLUE = "#d9822b", "#2a78d6"                    # 反轉、正轉（圖 1 的實測為正轉）
@@ -85,7 +85,7 @@ def style(ax):
 
 # ---------------- J0 手臂朝上，預測 vs 實測（報告不放，自己記錄） ----------------
 X_UP = float(am.mass_matrix(np.radians(am.POSES["UP"]), PAY, rotor=np.zeros(6))[0, 0])
-A = json.load(open(r"D:\cluade_code\ur5\analysis_1104\current_signals_1104.json", encoding="utf-8"))["A"]
+A = json.load(open(r"F:\cluade_code\ur5\analysis_1104\current_signals_1104.json", encoding="utf-8"))["A"]
 ac = A["actual_current"]
 pred = np.array([r["c"] * (X_UP + r["Jd_over_c"]) for r in ac])
 pred_rotor = np.array([r["c"] * (X_UP + 1.915) for r in ac])

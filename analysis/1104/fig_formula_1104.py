@@ -13,7 +13,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 12,
                      "axes.edgecolor": "#c3c2b7", "axes.labelcolor": "#0b0b0b", "xtick.color": "#52514e",
                      "ytick.color": "#52514e", "grid.color": "#e1e0d9", "grid.linewidth": 0.8})
-OUT = os.path.join(r"D:\cluade_code\ur5", "analysis_1104")
+OUT = os.path.join(r"F:\cluade_code\ur5", "analysis_1104")
 FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 INK, INK2, MUTED = "#0b0b0b", "#52514e", "#8d8b83"
 ORANGE, BLUE = "#d9822b", "#2a78d6"

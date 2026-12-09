@@ -3,14 +3,14 @@ import sys, glob, socket
 socket.socket = None
 import numpy as np, matplotlib
 matplotlib.use("Agg"); import matplotlib.pyplot as plt
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_tap_test_record as tp
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 12})
 DT = 0.008; NF = 8192; fr = np.fft.rfftfreq(NF, DT)
 def spec(stamps, ax_i):
     P = np.zeros(len(fr)); n = 0
     for s in stamps:
-        F = glob.glob(rf"D:\cluade_code\ur5\data_1112\TAP\*{s}\*.csv")[0]
+        F = glob.glob(rf"F:\cluade_code\ur5\data_1112\TAP\*{s}\*.csv")[0]
         rows, col = tp._load_csv(F); t = col("timestamp")
         acc = np.column_stack([col(f"tool_acc_{a}") for a in "xyz"])
         taps = tp.find_taps(t, np.linalg.norm(acc - np.median(acc, axis=0), axis=1), DT, floor=0.2)

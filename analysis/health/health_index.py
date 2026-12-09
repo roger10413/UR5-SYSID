@@ -41,7 +41,7 @@ UR5 關節健康指標（摩擦）：定義與分析流程
 ★ 用法（在 repo 根目錄）
    python analysis/health/health_index.py
    python analysis/health/health_index.py --baseline-until 20261231
-   選項：--data-root（預設 D:\\cluade_code\\ur5）、--out-root（預設 <data-root>\\health）、--refresh（不用快取全部重算）、
+   選項：--data-root（預設 F:\\cluade_code\\ur5）、--out-root（預設 <data-root>\\health）、--refresh（不用快取全部重算）、
          --no-plot
    輸出：<out-root>\\health_<時間戳>\\ health_record.csv（每次 × 每軸）、health_daily.csv、health_baseline.csv、
          summary.txt、hi_trend_<手臂>_<負載>.png、friction_curve_<手臂>_<負載>.png
@@ -155,10 +155,10 @@ def _mean_finite(a):
 # ============================================================
 
 def default_data_root():
-    for p in (os.environ.get("UR5_DATA_ROOT"), r"D:\cluade_code\ur5", r"F:\cluade_code\ur5"):
+    for p in (os.environ.get("UR5_DATA_ROOT"), r"F:\cluade_code\ur5", r"F:\cluade_code\ur5"):
         if p and os.path.isdir(p):
             return p
-    return r"D:\cluade_code\ur5"
+    return r"F:\cluade_code\ur5"
 
 
 def folder_time(name):

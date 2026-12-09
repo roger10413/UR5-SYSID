@@ -7,7 +7,7 @@ import numpy as np, pandas as pd
 sys.stdout.reconfigure(encoding="utf-8")
 DT = 0.008
 COND = [(1, .04), (2, .04), (3, .04), (2, .02), (1, .02), (3, .027)]
-FILES = {f"{p}_{d}": glob.glob(rf"D:\cluade_code\ur5\data_1119\J1\j1velmod_up_{p}_{d}_full_*\j1velmod_data_*.csv")[0]
+FILES = {f"{p}_{d}": glob.glob(rf"F:\cluade_code\ur5\data_1119\J1\j1velmod_up_{p}_{d}_full_*\j1velmod_data_*.csv")[0]
          for p in ("p130", "p231") for d in ("pos", "neg")}
 
 

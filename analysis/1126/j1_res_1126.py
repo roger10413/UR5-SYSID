@@ -15,8 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_j1_velocity_modulation_ident as v1  # noqa: E402
 
-D = r"D:\cluade_code\ur5\data_1126\J1"
-OUT = r"D:\cluade_code\ur5\analysis_1126"; os.makedirs(OUT, exist_ok=True)
+D = r"F:\cluade_code\ur5\data_1126\J1"
+OUT = r"F:\cluade_code\ur5\analysis_1126"; os.makedirs(OUT, exist_ok=True)
 K1 = 12.03
 S = K1 / v1.KT_OUT
 CONDS = v1.CONDITION_SETS["RES"]["conditions"]

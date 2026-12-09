@@ -31,7 +31,7 @@ import ur5_velocity_modulation_ident as vm
 import ur5_j1_static_current as js
 import ur5_const_velocity_angle_ident as cv
 
-BASE = r"D:\cluade_code\ur5\data_1029"   # 10/29 資料（各次 velmod_*、j1static_*、constvel_angle_* 子資料夾），請改成自己的路徑
+BASE = r"F:\cluade_code\ur5\data_1029"   # 10/29 資料（各次 velmod_*、j1static_*、constvel_angle_* 子資料夾），請改成自己的路徑
 OUT = os.path.join(os.path.dirname(BASE), "analysis_1029")
 R1022 = os.path.join(os.path.dirname(BASE), "analysis_1022", "velmod_1022.json")
 CV_OLD = os.path.dirname(BASE)            # 10/13、10/15 定速資料（constvel_angle_*_full_2026101[35]_*）

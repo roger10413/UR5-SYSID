@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "robot"))
 sys.stdout.reconfigure(encoding="utf-8")
 import ur5_velocity_modulation_ident as vm
 
-BASE = r"D:\cluade_code\ur5\data_1022"   # 10/22 資料（各次 velmod_*、constvel_angle_*、warmup_* 子資料夾），請改成自己的路徑
+BASE = r"F:\cluade_code\ur5\data_1022"   # 10/22 資料（各次 velmod_*、constvel_angle_*、warmup_* 子資料夾），請改成自己的路徑
 OUT = os.path.join(os.path.dirname(BASE), "analysis_1022")
 KT = vm.KT_OUT                           # 本研究的輸出端力矩常數 0.135 × 101 [N·m/A]
 COND = ["1 Hz", "2 Hz", "3 Hz", "2 Hz 小振幅"]

@@ -16,8 +16,8 @@ sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
 import ur5_six_axis_warmup as wu  # noqa: E402
 
-D = r"D:\cluade_code\ur5\data_1126\SIX"
-OUT = r"D:\cluade_code\ur5\analysis_1126\warmup_blocks"; os.makedirs(OUT, exist_ok=True)
+D = r"F:\cluade_code\ur5\data_1126\SIX"
+OUT = r"F:\cluade_code\ur5\analysis_1126\warmup_blocks"; os.makedirs(OUT, exist_ok=True)
 
 
 def split_halves(path):

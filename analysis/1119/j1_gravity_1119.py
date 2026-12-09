@@ -7,9 +7,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_j1_velocity_modulation_ident as v1
 
-D19 = r"D:\cluade_code\ur5\data_1119\J1"
-A12 = r"D:\cluade_code\ur5\analysis_1112"
-OUT = r"D:\cluade_code\ur5\analysis_1119"
+D19 = r"F:\cluade_code\ur5\data_1119\J1"
+A12 = r"F:\cluade_code\ur5\analysis_1112"
+OUT = r"F:\cluade_code\ur5\analysis_1119"
 K0, G, M = v1.KT_OUT, 9.81, 1.008
 ORDER = [4, 0, 3, 1, 5, 2]
 LAB = {i: f"{f:.0f} Hz×{a}" for i, (f, a) in enumerate(v1.CONDITIONS)}

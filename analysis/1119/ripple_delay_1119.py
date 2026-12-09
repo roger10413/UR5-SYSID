@@ -8,9 +8,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 N = 101
 KMAX = 12
-SRC = {1: r"D:\cluade_code\ur5\data_1112", 2: r"D:\cluade_code\ur5\data_1119\J2", 3: r"D:\cluade_code\ur5\data_1119\J3",
-       4: r"D:\cluade_code\ur5\data_1119\J4", 5: r"D:\cluade_code\ur5\data_1119\J5"}
-OUT = r"D:\cluade_code\ur5\analysis_1119"
+SRC = {1: r"F:\cluade_code\ur5\data_1112", 2: r"F:\cluade_code\ur5\data_1119\J2", 3: r"F:\cluade_code\ur5\data_1119\J3",
+       4: r"F:\cluade_code\ur5\data_1119\J4", 5: r"F:\cluade_code\ur5\data_1119\J5"}
+OUT = r"F:\cluade_code\ur5\analysis_1119"
 
 
 def load(path, j):

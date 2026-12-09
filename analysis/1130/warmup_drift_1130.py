@@ -149,6 +149,6 @@ if __name__ == "__main__":
         ax[0, c].legend(fontsize=9, loc="upper right")
     ax[0, 0].set_ylabel("B [N·m·s/rad]"); ax[1, 0].set_ylabel("B [N·m·s/rad]")
     fig.tight_layout()
-    out = r"D:\cluade_code\ur5\analysis_1130\warmup_B_compensated.png"
+    out = r"F:\cluade_code\ur5\analysis_1130\warmup_B_compensated.png"
     fig.savefig(out, dpi=130); plt.close(fig)
     print("圖已存：", out)

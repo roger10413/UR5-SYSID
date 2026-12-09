@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.stdout.reconfigure(encoding="utf-8")
 import ur5_const_accel_ident_v3 as m
 
-BASE = r"D:\cluade_code\ur5"   # 資料資料夾（內含各次 constaccel_v3_* 子資料夾），請改成自己的路徑
+BASE = r"F:\cluade_code\ur5"   # 資料資料夾（內含各次 constaccel_v3_* 子資料夾），請改成自己的路徑
 RUNS = [("正轉", +1, os.path.join(BASE, "constaccel_v3_pos_full_20261013_101718", "constaccel_v3_data_pos_full_20261013_101718.csv")),
         ("反轉", -1, os.path.join(BASE, "constaccel_v3_neg_full_20261013_102652", "constaccel_v3_data_neg_full_20261013_102652.csv"))]
 # 同日定速（第 1 輪，緊接在 v3 之前）各檔 |tau|，升降兩趟平均

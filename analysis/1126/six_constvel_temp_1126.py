@@ -2,7 +2,7 @@
 
 每輪用 ur5_six_axis_ident.analyze_constvel（正反合併）得到每軸 B、Tc；溫度取窗口內樣本的平均。
 另外每輪拆成升速趟、降速趟（six_constvel_drift_1126.py 的方法），每軸得到 8 個點，看 B 對溫度的斜率。
-輸出 D:\\cluade_code\\ur5\\analysis_1126\\six_constvel_temp_1126.json 與圖 figs/w1203_six_B_T.png。
+輸出 F:\\cluade_code\\ur5\\analysis_1126\\six_constvel_temp_1126.json 與圖 figs/w1203_six_B_T.png。
 """
 import os, sys, glob, json
 import numpy as np, pandas as pd
@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.join(ROOT, "robot")); sys.path.insert(0, HERE)
 import ur5_six_axis_ident as six  # noqa: E402
 from six_constvel_drift_1126 import segment_means, fit  # noqa: E402
 
-D = r"D:\cluade_code\ur5\data_1126\SIX"
-OUT = r"D:\cluade_code\ur5\analysis_1126"; FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
+D = r"F:\cluade_code\ur5\data_1126\SIX"
+OUT = r"F:\cluade_code\ur5\analysis_1126"; FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 11})
 BLUE, ORANGE, INK2 = "#2a78d6", "#d9822b", "#52514e"
 

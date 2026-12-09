@@ -1,12 +1,12 @@
 % ============================================================
 % make_six_axis_animation.m — 六軸同時鑑別（ur5_six_axis_ident.py）的運動動畫
 %   軌跡由 make_anim_traj.py 依程式規劃產生（理想追隨，未含伺服延遲）
-%   用法：matlab -batch "make_six_axis_animation('D:\cluade_code\ur5\six_axis_anim')"
+%   用法：matlab -batch "make_six_axis_animation('F:\cluade_code\ur5\six_axis_anim')"
 %   輸出：<資料夾>\anim_<時間戳>\six_constvel.mp4、six_velmod.mp4
 % ============================================================
 function make_six_axis_animation(data_dir, preview)
     % preview = true：每段只畫第一張並存 PNG（檢查版面用）
-    if nargin < 1 || isempty(data_dir), data_dir = 'D:\cluade_code\ur5\six_axis_anim'; end
+    if nargin < 1 || isempty(data_dir), data_dir = 'F:\cluade_code\ur5\six_axis_anim'; end
     if nargin < 2, preview = false; end
     global PREVIEW; PREVIEW = preview;
     out_dir = fullfile(data_dir, sprintf('anim_%s', datestr(now, 'yyyymmdd_HHMMSS')));

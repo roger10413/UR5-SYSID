@@ -3,13 +3,13 @@ import sys, os, glob, json, math, socket, io, contextlib
 socket.socket = None                                   # 封鎖網路
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, r"D:\cluade_code\UR5-SYSID\robot")
+sys.path.insert(0, r"F:\cluade_code\UR5-SYSID\robot")
 import ur5_j1_velocity_modulation_ident as v1
 import ur5_j1_const_velocity_ident as c1
 
-D12 = r"D:\cluade_code\ur5\data_1112"
-D05 = r"D:\cluade_code\ur5\data_1105"
-OUT = r"D:\cluade_code\ur5\analysis_1112"
+D12 = r"F:\cluade_code\ur5\data_1112"
+D05 = r"F:\cluade_code\ur5\data_1105"
+OUT = r"F:\cluade_code\ur5\analysis_1112"
 K = v1.KT_OUT
 res = {}
 

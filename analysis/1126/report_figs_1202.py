@@ -3,7 +3,7 @@
 圖 2：J1 共振驗證：砝碼的 ΔJ 對頻率（含共振擬合），工具端加速度計的等效半徑對頻率。
 圖 3：六軸速度調變：J ÷ 控制器 J_model 對頻率；實測電流 vs 控制器模型力矩（target_moment）當電流。
 只讀已存的結果（six_constvel_temp_1126.json、j1_res_1126.json）與 11/26 六軸速度調變 CSV，不連網路。
-輸出 D:\\cluade_code\\ur5\\analysis_1126\\figs\\w1202_fig*.png。（Microsoft JhengHei 沒有「−」，數值用 ASCII 負號。）"""
+輸出 F:\\cluade_code\\ur5\\analysis_1126\\figs\\w1202_fig*.png。（Microsoft JhengHei 沒有「−」，數值用 ASCII 負號。）"""
 import socket
 socket.socket = None                                   # 離線分析：不連網路
 import os, sys, json, math
@@ -24,7 +24,7 @@ from j1_res_1126 import CONDS, wmean  # noqa: E402
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 12,
                      "axes.edgecolor": "#c3c2b7", "axes.labelcolor": "#0b0b0b", "xtick.color": "#52514e",
                      "ytick.color": "#52514e", "grid.color": "#e1e0d9", "grid.linewidth": 0.8})
-OUT = r"D:\cluade_code\ur5\analysis_1126"
+OUT = r"F:\cluade_code\ur5\analysis_1126"
 FIGS = os.path.join(OUT, "figs"); os.makedirs(FIGS, exist_ok=True)
 INK, INK2, MUTED, GRAY = "#0b0b0b", "#52514e", "#8d8b83", "#b9b8b0"
 ORANGE, BLUE, GREEN, PURPLE, RED = "#d9822b", "#2a78d6", "#3a9a5b", "#8a5cc2", "#c8463c"
@@ -184,7 +184,7 @@ def fig2():
 
 
 def fig3():
-    D = r"D:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
+    D = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
     rm = six.analyze_velmod(os.path.join(D, "six_velmod_six_p130_full_20261126_092018_gcomp.csv"))
     rt = six.analyze_velmod(os.path.join(D, "tm_as_current_gcomp.csv"))
     fig, axs = plt.subplots(1, 6, figsize=(18, 4.2), sharey=True)

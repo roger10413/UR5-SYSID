@@ -1,7 +1,7 @@
 ﻿# 11/19 結果摘要（讀 analyze_1119.json，另與 11/12 的 J1、J2 結果並列）
 import json, sys, os, math
 sys.stdout.reconfigure(encoding="utf-8")
-H = r"D:\cluade_code\ur5\analysis_1119"
+H = r"F:\cluade_code\ur5\analysis_1119"
 R = json.load(open(os.path.join(H, "analyze_1119.json"), encoding="utf-8"))
 
 print("===== 定速 DIAG（換算比例見 K）")

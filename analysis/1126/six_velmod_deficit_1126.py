@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
 
-D = r"D:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
+D = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
 MEAS = os.path.join(D, "six_velmod_six_p130_full_20261126_092018_gcomp.csv")
 TM = os.path.join(D, "tm_as_current_gcomp.csv")      # six_axis_check_1126.py 產生
 

@@ -1,6 +1,6 @@
 """11/30 取放情境第一次上機：動作檢查、取放 FULL 的摩擦、和暖機批（六軸定速，同一天）在同一段速度範圍比較。
 
-資料：D:\\cluade_code\\ur5\\data_1130\\{PICK,WARMUP}（雲端 UR5_Data/PICK、UR5_Data/WARMUP）
+資料：F:\\cluade_code\\ur5\\data_1130\\{PICK,WARMUP}（雲端 UR5_Data/PICK、UR5_Data/WARMUP）
 1. run_check：定速段數、target_qd 是否等於規劃、A/B 停留姿態是否等於程式 IK、下降上升是否垂直（上機那版程式還沒有這段，離線補做）。
 2. 上機的 program.script 和目前程式產生的是否相同（確認上機用的是預設兩站、同一組速度）。
 3. 暖機 6 批（QUICK 1 批 + FULL 5 批）的 B 隨時間。
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_pick_place_ident as pp  # noqa: E402
 import ur5_six_axis_ident as six  # noqa: E402
 
-D = r"D:\cluade_code\ur5\data_1130"
+D = r"F:\cluade_code\ur5\data_1130"
 PQ = glob.glob(os.path.join(D, "PICK", "pick_place_p130_quick_*", "*.csv"))[0]
 PF = glob.glob(os.path.join(D, "PICK", "pick_place_p130_full_*", "*.csv"))[0]
 WQ = sorted(glob.glob(os.path.join(D, "WARMUP", "six_warmup_quick_*", "block_*.csv")))

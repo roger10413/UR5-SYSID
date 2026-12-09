@@ -8,7 +8,7 @@ from matplotlib.patches import FancyBboxPatch
 
 sys.stdout.reconfigure(encoding="utf-8")
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False})
-OUT = os.path.join(r"D:\cluade_code\ur5", "analysis_1104", "figs"); os.makedirs(OUT, exist_ok=True)
+OUT = os.path.join(r"F:\cluade_code\ur5", "analysis_1104", "figs"); os.makedirs(OUT, exist_ok=True)
 
 INK, INK2 = "#0b0b0b", "#52514e"
 C_MEAS, C_CTRL, C_REF = "#dbe8f8", "#f3e3cf", "#e4e2da"      # 量測、控制器、不靠量測的資料

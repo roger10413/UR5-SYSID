@@ -2,7 +2,7 @@
 import os, glob
 import numpy as np
 
-BASE = r"D:\cluade_code\ur5"   # 資料資料夾（內含各次 constvel_angle_*、constaccel_v3_*、constaccel_v3trap_* 子資料夾），請改成自己的路徑
+BASE = r"F:\cluade_code\ur5"   # 資料資料夾（內含各次 constvel_angle_*、constaccel_v3_*、constaccel_v3trap_* 子資料夾），請改成自己的路徑
 KT_OUT = 101 * 0.1350           # 輸出端力矩常數 [N·m/A]（Kt × 減速比）
 GEAR = 101
 DT = 1 / 125.0

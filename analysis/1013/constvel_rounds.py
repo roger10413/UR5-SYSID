@@ -6,7 +6,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 import io, contextlib
 import ur5_const_velocity_angle_ident as m
 
-BASE = r"D:\cluade_code\ur5"   # 資料資料夾（內含各次 constvel_angle_* 子資料夾），請改成自己的路徑
+BASE = r"F:\cluade_code\ur5"   # 資料資料夾（內含各次 constvel_angle_* 子資料夾），請改成自己的路徑
 a, b = m.window_bounds_deg(180.0, 10, 101)
 files = sorted(glob.glob(os.path.join(BASE, "constvel_angle_*_full_20261013_*", "constvel_angle_data_*.csv")),
                key=lambda p: p[-10:-4])

@@ -4,7 +4,7 @@ socket.socket = None
 import numpy as np
 from scipy.optimize import least_squares
 sys.stdout.reconfigure(encoding="utf-8")
-R = json.load(open(r"D:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
+R = json.load(open(r"F:\cluade_code\ur5\analysis_1112\j1_1112.json", encoding="utf-8"))
 DJT = 0.905                                     # 紙杯 1.008 kg × ρ²（d ≈ 178 mm，ρ ≈ 0.948 m）
 def cond_mean(nm, ci):
     v = [R[f"velmod_{nm}_{t}"]["per"][str(ci)] for t in ("pos", "neg")]
