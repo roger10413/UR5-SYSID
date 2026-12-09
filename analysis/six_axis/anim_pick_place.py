@@ -1,6 +1,7 @@
 # 取放情境鑑別（robot/ur5_pick_place_ident.py）的動作動畫：不連線、不動手臂
 #   用 sim_pick_place.trajectory 產生和上機相同的關節軌跡，以官方 DH 畫出手臂（左：3D；右：各軸角度變化）。
-#   手臂依 URDF 尺寸用圓柱組成 UR5 外型，各軸關節外殼的顏色和右邊的角度曲線相同。
+#   手臂用 UR5 官方網格（ur5_mesh.py）：每段連桿用帶動它的那一軸的顏色（和右邊的角度曲線相同），底座灰色；
+#   找不到網格檔時改用依 URDF 尺寸的圓柱，關節外殼上色。
 #   執行：python analysis/six_axis/anim_pick_place.py [QUICK|MID|FULL] [倍速] [輸出.gif] [--still 樣本秒數]
 import os, sys, math
 import numpy as np
@@ -13,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "robot")); sys.path.insert(0, HERE)
 import ur5_pick_place_ident as pp
 import sim_pick_place as spp
+import ur5_mesh as um
 
 plt.rcParams["font.sans-serif"] = ["Microsoft JhengHei", "Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
@@ -66,7 +68,7 @@ def points(q):
 #   DH 座標系 k 的 z 軸是 J(k) 的轉軸；DH 把肩、肘的側向偏移併成 d4，這裡依 URDF 拆回：
 #   上臂在肩軸方向偏 0.13585 m，前臂偏 0.01615 m（= 0.13585 − 0.1197），J3 外殼到 d4 = 0.10915 m 為止。
 SHOULDER_OFS, FOREARM_OFS = 0.13585, 0.01615
-LINK_COLOR, TOOL_COLOR = "#c9ced6", "#4d4d4d"
+LINK_COLOR, TOOL_COLOR, BASE_COLOR = "#c9ced6", "#4d4d4d", "#8a8f96"
 LIGHT = np.array([0.4, -0.6, 0.7]) / np.linalg.norm([0.4, -0.6, 0.7])
 
 
@@ -142,7 +144,13 @@ def main(stage="QUICK", speedup=3.0, fps=15, out=None, still=None):
         ax.text(tip[0], tip[1], tip[2] - 0.08, f"{name}（{'取' if name == 'A' else '放'}）", ha="center")
     trail, = ax.plot([], [], [], color="k", lw=1.2)
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    from matplotlib.colors import to_rgb
     bodies = []
+    MESH = um.link_meshes()                           # 官方網格；找不到就退回圓柱外型
+    if MESH is not None:                              # 每段連桿用帶動它的那一軸的顏色（底座不動，灰色）
+        MESH_COLOR = [np.array(to_rgb(BASE_COLOR))] + [np.array(to_rgb(c)) for c in COLORS]
+    else:
+        print("找不到 UR5 網格（", um.MESH_DIR, "），改用圓柱外型")
     labels = [ax.text(0, 0, 0, f"J{j}", color=COLORS[j], fontsize=12, fontweight="bold", ha="center",
                       va="center", zorder=1000,       # 3D 圓柱會依深度重設 zorder，標籤要壓在最上面
                       bbox=dict(boxstyle="round,pad=0.15", fc="white", ec=COLORS[j], lw=1))
@@ -183,17 +191,36 @@ def main(stage="QUICK", speedup=3.0, fps=15, out=None, still=None):
 
     title = fig.suptitle("", fontsize=13, x=0.3, ha="center")
     fig.text(0.97, 0.955, f"{stage}　{speedup:g}× 速度　黃底 = movej 搬運段（量摩擦）", ha="right", fontsize=10)
+    if MESH is not None:
+        fig.text(0.03, 0.89, "手臂顏色 = 由該軸帶動的部分（例：J1 轉動時，橘色的上臂跟著轉）", fontsize=10)
 
     def update(i):
         k = idx[i]
         for b in bodies:
             b.remove()
         bodies.clear()
-        for p0, p1, r, col, j in ur5_parts(Q[k]):
-            faces, nrm = cylinder_faces(p0, p1, r)
-            pc = Poly3DCollection(faces, facecolors=shaded(col, nrm), edgecolors="none")
+        parts = ur5_parts(Q[k])
+        if MESH is not None:                          # 官方網格：全部三角形放進同一個集合，才會逐面依深度排序
+            faces, cols = [], []
+            for Tl, tri, col in zip(um.link_frames(Q[k]), MESH, MESH_COLOR):
+                w = tri @ Tl[:3, :3].T + Tl[:3, 3]
+                nrm = np.cross(w[:, 1] - w[:, 0], w[:, 2] - w[:, 0])
+                nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-12
+                k_ = 0.5 + 0.5 * np.abs(nrm @ LIGHT)      # STL 法向不一定朝外，取絕對值
+                faces.append(w); cols.append(np.outer(k_, col))
+            p0, p1, r, col, _ = parts[-1]                 # 末端工具仍用圓柱
+            tf, tn = cylinder_faces(p0, p1, r)
+            pc = Poly3DCollection(list(np.concatenate(faces)) + tf,
+                                  facecolors=[tuple(c) for c in np.clip(np.concatenate(cols), 0, 1)] + shaded(col, tn),
+                                  edgecolors="none")
             ax.add_collection3d(pc)
             bodies.append(pc)
+        for p0, p1, r, col, j in parts:
+            if MESH is None:
+                faces, nrm = cylinder_faces(p0, p1, r)
+                pc = Poly3DCollection(faces, facecolors=shaded(col, nrm), edgecolors="none")
+                ax.add_collection3d(pc)
+                bodies.append(pc)
             if j is not None:                         # 標籤放在外殼的外側端，避免被連桿擋住
                 u = (p1 - p0) / np.linalg.norm(p1 - p0)
                 pos = {0: 0.5 * (p0 + p1) + np.array([-0.16, 0.0, 0.0]),
