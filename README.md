@@ -68,7 +68,9 @@ robot/                                   上機腳本（會送指令給機械臂
   ur5_j5_velocity_modulation_ident.py    J5 速度調變：同 J3 速度調變，以診斷原點為主 → J5 的 J
   ur5_tap_test_record.py                 敲擊測試（只記錄、不送指令）：手臂靜止時輕敲工具，由餘振找手臂的固有頻率，並含離線分析函式
   ur5_home_pose.py                       診斷原點姿態檢查（預設只檢查、不移動）
-  ur5_six_axis_ident.py                  六軸同時鑑別（雛形）：六軸同步定速（B、Tc）與分頻速度調變（J），一次動作量六軸
+  ur5_six_axis_ident.py                  六軸同時鑑別：六軸同步定速（B、Tc）與分頻速度調變（J），一次動作量六軸（只上機，不含分析）
+  ur5_six_axis_warmup.py                 六軸暖機：每批算 B30，穩定才停（每批的回歸用 analysis/lib）
+  ur5_pick_place_ident.py                取放情境（機台上下料，六軸都動）：跑完只做動作檢查，規劃存 plan.json
   ur5_goto_pose.py                       自動換姿態：python robot/ur5_goto_pose.py UP | UP_J3 | SIX | DIAG（慢速 movej，先檢查轉動量與路徑高度，輸入 y 才動）
 tests/                                   離線測試（假 RTDE、封鎖網路）
 docs/
@@ -78,6 +80,10 @@ docs/
   REVIEW_1117.md                         待審查程式的說明（J3 定速、J3 速度調變、J1 LOWF）
   REPORT_1118.md                         11/18 週報（11/12 上機結果）；圖在 report_1118/
 analysis/
+  analyze_run.py                         上機資料的離線分析（六軸定速、速度調變、取放、暖機）：python analysis/analyze_run.py <資料夾>
+  lib/                                   分析函式（從六軸、暖機、取放程式拆出來；不 import 上機程式）：constvel_fit、velmod_fit、
+                                         arm_model、warmup_fit、pick_place_fit
+  health/                                健康指標（health_index.py）、暖機尾段 vs 六軸 FULL（warmup_vs_full.py）
   1013/                                  10/13 實驗分析（Python）：定速 3 輪比較、定加速度 v3、報告圖
   1015/                                  10/15 實驗分析（Python）：定速溫度效應、三角形 vs 梯形 v3、卡爾曼濾波殘差分解
   1022/                                  10/22 實驗分析（Python）：速度調變兩姿態 J、控制器 J_model、力矩換電流比值

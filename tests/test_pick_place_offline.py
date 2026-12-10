@@ -23,6 +23,9 @@ sys.path.insert(0, os.path.join(ROOT, "robot"))
 sys.path.insert(0, os.path.join(ROOT, "analysis", "six_axis"))
 
 import ur5_pick_place_ident as pp
+sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
+import arm_model as am  # noqa: E402
+import pick_place_fit as ppf  # noqa: E402
 import sim_six_axis as sim
 import sim_pick_place as spp
 
@@ -139,7 +142,7 @@ class Model(unittest.TestCase):
         rng = np.random.default_rng(1)
         for _ in range(5):
             q, qd, qdd = rng.uniform(-2, 2, 6), rng.uniform(-0.3, 0.3, 6), rng.uniform(-1, 1, 6)
-            a = pp.rigid_body_torque(q, qd, qdd, sim.TOOL_KG)
+            a = am.rigid_body_torque(q, qd, qdd, sim.TOOL_KG)
             b = sim.rnea(q, qd, qdd) - sim.ROTOR * qdd
             self.assertLess(np.abs(a - b).max(), 1e-9)
 
@@ -150,21 +153,21 @@ class SimPickPlace(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         _, _, cls.path = spp.run([0.08, 0.20, 0.30], os.path.join(cls.tmp.name, "sim.csv"))
         cls.W = pp.transfer_windows()
-        cls.D = pp.load_csv(cls.path)
+        cls.D = ppf.load_csv(cls.path)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def test_transfer_recovers_friction(self):
-        r = pp.analyze_transfer(self.D, self.W)
+        r = ppf.analyze_transfer(self.D, self.W)
         for j in range(6):                                              # 六軸都算得回來
             self.assertEqual((r[j]["n_pos"], r[j]["n_neg"]), (3, 3), f"J{j}")
             self.assertAlmostEqual(r[j]["B"] / sim.B_TRUE[j], 1.0, delta=0.01, msg=f"J{j} B")
             self.assertAlmostEqual(r[j]["Tc"] / sim.TC_TRUE[j], 1.0, delta=0.01, msg=f"J{j} Tc")
 
     def test_full_cycle_recovers(self):
-        r = pp.analyze_full_cycle(self.D, sim.TOOL_KG, step=3)
+        r = ppf.analyze_full_cycle(self.D, sim.TOOL_KG, step=3)
         for j in range(6):                                              # J4 現在也會動
             self.assertAlmostEqual(r[j]["B"] / sim.B_TRUE[j], 1.0, delta=0.02, msg=f"J{j} B")
             self.assertAlmostEqual(r[j]["Tc"] / sim.TC_TRUE[j], 1.0, delta=0.02, msg=f"J{j} Tc")
@@ -172,7 +175,7 @@ class SimPickPlace(unittest.TestCase):
 
     def test_run_check_ok(self):
         moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
-        ok, lines = pp.run_check(self.D, moves, poses, self.W)
+        ok, lines = ppf.run_check(self.D, moves, poses, self.W)
         self.assertTrue(ok, "\n".join(lines))
         self.assertEqual(sum(l.startswith("[OK] J") for l in lines), 6)
 
@@ -181,7 +184,7 @@ class SimPickPlace(unittest.TestCase):
         D = self.D.copy()
         D["actual_q_5"] = D["actual_q_5"] + math.radians(1.0)                  # 停留姿態差 1°
         D["target_qd_0"] = D["target_qd_0"] * 1.05                            # 定速段速度差 5%
-        ok, lines = pp.run_check(D, moves, poses, self.W)
+        ok, lines = ppf.run_check(D, moves, poses, self.W)
         self.assertFalse(ok)
         self.assertTrue(any(l.startswith("[FAIL] J0 定速段") for l in lines))
         self.assertTrue(any("[FAIL] A 下方停留姿態" in l for l in lines))
@@ -207,25 +210,25 @@ class SimPickPlace(unittest.TestCase):
         D, moves, poses, n = self._with_approach_from_six()
         # 前提：這段真的會被當成定速段（沒剪的話 J2、J3 會多一段）
         for j in (2, 3):
-            self.assertEqual(len(pp.plateau_segments(D, j, self.W[j])),
-                             len(pp.plateau_segments(self.D, j, self.W[j])) + 1, f"J{j}")
-        D2, cut = pp.trim_approach(D, poses)
+            self.assertEqual(len(ppf.plateau_segments(D, j, self.W[j])),
+                             len(ppf.plateau_segments(self.D, j, self.W[j])) + 1, f"J{j}")
+        D2, cut = ppf.trim_approach(D, poses)
         self.assertEqual(cut, n)
         self.assertEqual(len(D2), len(self.D))
-        ok, lines = pp.run_check(D, moves, poses, self.W)               # run_check 自己會剪
+        ok, lines = ppf.run_check(D, moves, poses, self.W)               # run_check 自己會剪
         self.assertTrue(ok, "\n".join(lines))
-        r = pp.analyze_transfer(D2, self.W)
+        r = ppf.analyze_transfer(D2, self.W)
         for j in range(6):
             self.assertEqual((r[j]["n_pos"], r[j]["n_neg"]), (3, 3), f"J{j}")
 
     def test_trim_approach_noop_when_starting_at_a(self):
         moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
-        D2, cut = pp.trim_approach(self.D, poses)
+        D2, cut = ppf.trim_approach(self.D, poses)
         self.assertEqual(cut, 0)
         self.assertIs(D2, self.D)
 
     def test_summary(self):
-        lines = pp.summary_lines(pp.analyze_transfer(self.D, self.W), {}, self.W)
+        lines = ppf.summary_lines(ppf.analyze_transfer(self.D, self.W), {}, self.W)
         for j in range(6):
             row = [l for l in lines if l.startswith(f"J{j}")]
             self.assertEqual(len(row), 1)

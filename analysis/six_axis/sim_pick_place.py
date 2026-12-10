@@ -8,6 +8,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "robot")); sys.path.insert(0, HERE)
 import ur5_pick_place_ident as pp
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import pick_place_fit as ppf  # noqa: E402
 import sim_six_axis as sim
 
 
@@ -73,8 +75,8 @@ if __name__ == "__main__":
     speeds = pp.stage_speeds("FULL")
     _, _, p = run(speeds, os.path.join(out, "sim_pick_place_full.csv"), noise_a=0.01)
     W = pp.transfer_windows()
-    rt = pp.analyze_transfer(p, W)
-    rf = pp.analyze_full_cycle(p, sim.TOOL_KG, step=2)
-    print("\n".join(pp.summary_lines(rt, rf, W)))
+    rt = ppf.analyze_transfer(p, W)
+    rf = ppf.analyze_full_cycle(p, sim.TOOL_KG, step=2)
+    print("\n".join(ppf.summary_lines(rt, rf, W)))
     print("\n真值：B " + " ".join(f"{x:.2f}" for x in sim.B_TRUE) + "，Tc " + " ".join(f"{x:.2f}" for x in sim.TC_TRUE)
           + "，轉子 " + " ".join(f"{x:.3f}" for x in sim.ROTOR))

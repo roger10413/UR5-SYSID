@@ -11,7 +11,8 @@ B 的漂移幾乎都跟著關節溫度走（J0 −3.3、J1 −4.3、J2 −4.1 %/
     至少 4 批）。判定軸 B30 算不出來（溫度缺值）或那一批定速段數不足（中途停止）一律當成未完成；
     溫度讀不到則直接停止（見「使用前必讀」2）。
   - 量測結果一律附溫度與 B30；比較不同動作仍以「前後夾」為主，B30 是第二道檢查。
-  - 結束時用當天暖機資料擬合 k，和 B_TEMP_COEF 差超過 1 %/°C 會提醒。
+  - 當天暖機資料擬合 k、和 B_TEMP_COEF 比，改在本機跑（analysis/analyze_run.py；12/10 起不在這支）。
+  每批的定速回歸與 B30 換算在 analysis/lib/（constvel_fit.analyze_constvel、warmup_fit.compensate），這支 import 使用。
   分析與重播：analysis/1130/warmup_drift_1130.py；Notion「暖機重新規劃：用溫度換算取代等 B 收斂」。
 以下「想法」「結束條件」是 11/26 版的背景，門檻已被上面取代。
 
@@ -63,7 +64,10 @@ from datetime import datetime
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ur5_six_axis_ident as six   # noqa: E402  規劃、安全檢查、URScript、定速分析
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "analysis", "lib"))
+import ur5_six_axis_ident as six   # noqa: E402  規劃、安全檢查、URScript
+import constvel_fit as cf          # noqa: E402  每批的定速回歸（和六軸 FULL、健康指標同一個）
+from warmup_fit import B_TEMP_COEF, T_REF_C, compensate   # noqa: E402  B30 換算（定義只在 warmup_fit）
 
 vm = six.vm
 rtde_receive = six.rtde_receive
@@ -91,11 +95,7 @@ NOISE_K = 2.0
 LIMIT_CAP = 0.10              # 雜訊放寬後的門檻上限（11/30 實際門檻 3%、5～6%、5%，碰不到）
 
 # 溫度換算：B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度。
-# k 來自 11/30 一小時的 B 對溫度擬合（analysis/1130/warmup_drift_1130.py）：J0 −3.3±0.3、J1 −4.3±1.1、J2 −4.1±0.7、
-# J5 −1.6±0.7 %/°C；用 11/26 獨立檢查，J0 原始差 19% → 換算後 4%。J3、J4 沒有可靠的值，填 0（不換算）。
-T_REF_C = 30.0
-B_TEMP_COEF = (-0.033, -0.043, -0.041, 0.0, 0.0, -0.016)
-K_CHECK_TOL = 0.01            # 當天重新擬合的 k 和上面差超過 1 %/°C → 提醒換算可能不可靠
+# T_REF_C、B_TEMP_COEF 與 compensate 在 analysis/lib/warmup_fit.py（健康指標用同一份），上面 import。
 
 TEMP_ABORT_C = 50.0           # 任一軸溫度上限 [°C]：11/26 熱機後最高約 40 °C，再留 10 °C；只會讓暖機提早停，偏保守。設 None 一律中止
 TEMP_MIN_VALID_C = 10.0       # 溫度讀值低於這個值當成讀不到（控制器讀不到時可能回傳 0）；真機最低 23.6 °C。設 None 一律中止
@@ -128,29 +128,10 @@ def block_temperatures(csv_path, min_valid_c=TEMP_MIN_VALID_C):
     return mean, [float(m) if math.isfinite(m) else float("nan") for m in mx], bad, n
 
 
-def compensate(B, T, coef=B_TEMP_COEF, t_ref=T_REF_C):
-    """
-    六軸 B 換算到 t_ref：B30 = B / (1 + k·(T − t_ref))。
-    k = 0（J3、J4 沒有可靠的係數）原樣回傳。k ≠ 0 但溫度讀不到，回傳 NaN：預設拒絕，
-    判定軸會變成「B 缺資料」，不會拿沒換算的 B 當 B30 判定完成。
-    分母 ≤ 0.1 也回傳 NaN（J1 約 51 °C 以上才會發生；現在 TEMP_ABORT_C = 50 會先停，是給日後調高上限時的保護）。
-    """
-    out = []
-    for b, t, k in zip(B, T, coef):
-        if not k:
-            out.append(b)
-        elif not math.isfinite(t):
-            out.append(float("nan"))
-        else:
-            d = 1.0 + k * (t - t_ref)
-            out.append(b / d if d > 0.1 else float("nan"))
-    return out
-
-
 def block_result(csv_path, speeds=BLOCK_SPEEDS, center_deg=None):
-    """一批的六軸 B、Tc（同 ur5_six_axis_ident.analyze_constvel，已乘 K_AXIS / KT_OUT）、溫度，與換算到 T_REF_C 的 B30。"""
+    """一批的六軸 B、Tc（constvel_fit.analyze_constvel，已乘 K_AXIS / KT_OUT）、溫度，與換算到 T_REF_C 的 B30。"""
     center_deg = six.POSES[POSE]["q_deg"] if center_deg is None else center_deg
-    r = six.analyze_constvel(csv_path, center_deg=center_deg, speeds=sorted(set(speeds)))
+    r = cf.analyze_constvel(csv_path, center_deg=center_deg, speeds=sorted(set(speeds)))
     nan = float("nan")
     T, Tmax, T_bad, n_rows = block_temperatures(csv_path)
     B = [r[j].get("B", nan) for j in range(6)]
@@ -207,29 +188,6 @@ def is_converged(history, min_blocks=MIN_BLOCKS, n_stable=N_STABLE_BLOCKS, frac=
                   + "、".join(f"J{j} {100 * spreads[j]:.1f}%<{100 * lim[j]:.1f}%" for j in joints) + "）"), spreads
 
 
-def fit_temp_coef(history, j, min_span_c=0.5):
-    """用暖機各批的 B、T 擬合當天的 k [1/°C]（加權直線，斜率／平均 B）。溫度範圍 < min_span_c 回傳 None。"""
-    pts = [(h["T"][j], h["B"][j], h.get("sd_B", [1.0] * 6)[j]) for h in history]
-    pts = [p for p in pts if all(math.isfinite(x) for x in p) and p[2] > 0]
-    if len(pts) < 3:
-        return None
-    t, b, s = (np.array(x) for x in zip(*pts))
-    if t.max() - t.min() < min_span_c:
-        return None
-    s = np.maximum(s, 0.002 * np.abs(b))          # sd 下限 0.2%：不完整的批 sd 可能 ~1e-13，權重會壓掉其他批、矩陣奇異
-    w = 1.0 / s ** 2
-    X = np.column_stack([np.ones(len(t)), t])
-    A = X.T @ (X * w[:, None])
-    try:
-        c = np.linalg.solve(A, X.T @ (w * b))
-        var = float(np.linalg.inv(A)[1, 1])
-    except np.linalg.LinAlgError:
-        return None
-    if not (math.isfinite(var) and var > 0):
-        return None
-    return float(c[1] / b.mean()), float(math.sqrt(var) / b.mean())
-
-
 def temperature_abort(result, limit_c):
     """回傳超過上限的軸（空清單 = 沒有）。"""
     return [j for j in range(6) if math.isfinite(result["T_max"][j]) and result["T_max"][j] >= limit_c]
@@ -250,26 +208,6 @@ def format_row(k, el, res, why):
     return (f"{k:3d}{el:7.1f} | " + " ".join(f"{b:6.2f}" for b in res["B"]) + " | "
             + " ".join(f"{b:6.2f}" for b in res["B30"]) + " | "
             + " ".join(f"{t:4.1f}" for t in res["T"]) + f" | {why}")
-
-
-def temp_coef_report(history, joints=CONVERGE_JOINTS, coef=B_TEMP_COEF, tol=K_CHECK_TOL):
-    """當天暖機資料擬合的 k 和程式裡的 B_TEMP_COEF 比；回傳 (文字行, 每軸結果 dict)。"""
-    lines, out = [], {}
-    for j in joints:
-        f = fit_temp_coef(history, j)
-        if f is None:
-            lines.append(f"   J{j}: 溫度變化不到 0.5 °C 或批數不足，無法擬合"); continue
-        k, sd = f
-        diff = k - coef[j]
-        if abs(diff) <= tol:
-            flag, ok = "OK", True
-        elif abs(diff) <= 2 * sd:                 # 暖機只升約 1 °C，誤差常比門檻大：差異在 2σ 內不下結論
-            flag, ok = "差異在誤差內，暖機資料不夠判斷（等量測資料再擬合）", None
-        else:
-            flag, ok = "差太多，換算可能不可靠，比較時只用前後夾", False
-        lines.append(f"   J{j}: 當天 {100 * k:+.1f} ± {100 * sd:.1f} %/°C，程式 {100 * coef[j]:+.1f} %/°C → {flag}")
-        out[j] = dict(k=k, sd=sd, ok=ok)
-    return lines, out
 
 
 # ============================================================
@@ -379,16 +317,12 @@ def main():
     finally:
         if logger is not None:
             logger.stop()
-        try:                                          # 擬合出錯不能擋住紀錄檔，也不能蓋掉 Ctrl+C 或原本的例外
-            k_lines, k_fit = temp_coef_report(history)
-        except Exception as e:                        # noqa: BLE001
-            k_lines, k_fit = [f"   溫度係數擬合失敗：{e!r}"], {}
         with open(os.path.join(out_dir, "warmup_history.json"), "w", encoding="utf-8") as fh:
             json.dump(dict(result=result, block_speeds=BLOCK_SPEEDS, b_stable_frac=B_STABLE_FRAC, noise_k=NOISE_K,
                            limit_cap=LIMIT_CAP, n_stable_blocks=N_STABLE_BLOCKS, min_seg=2 * len(BLOCK_SPEEDS),
                            converge_joints=CONVERGE_JOINTS, min_blocks=MIN_BLOCKS, max_minutes=MAX_MINUTES,
                            t_ref_c=T_REF_C, b_temp_coef=B_TEMP_COEF, temp_abort_c=TEMP_ABORT_C,
-                           temp_min_valid_c=TEMP_MIN_VALID_C, temp_coef_fit=k_fit, history=history),
+                           temp_min_valid_c=TEMP_MIN_VALID_C, history=history),
                       fh, ensure_ascii=False, indent=1)
         with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
             fh.write(f"模式: {TEST_STAGE}\n結果: {result}\n")
@@ -397,12 +331,10 @@ def main():
             for h in history:
                 fh.write(f"{h['block']},{h['t_min']:.2f}," + ",".join(f"{x:.4f}" for x in h["B"]) + ","
                          + ",".join(f"{x:.4f}" for x in h["B30"]) + "," + ",".join(f"{x:.2f}" for x in h["T"]) + "\n")
-            fh.write("當天暖機擬合的 B 溫度係數：\n" + "\n".join(k_lines) + "\n")
 
     print(f"\n[結果] {result}")
-    print("[溫度係數] 暖機期間溫度只升約 1 °C，這個擬合很粗；完整檢查要加上之後量測的資料（analysis 端）：")
-    print("\n".join(k_lines))
     print(f"[存檔] {out_dir}")
+    print("當天溫度係數擬合等分析在本機跑：python analysis/analyze_run.py <這個資料夾>")
     if result.startswith("停止（讀不到溫度"):
         print("溫度讀不到時溫度上限沒有作用，所以停止。請看最後一批 CSV 的 joint_temp_* 欄（空白或接近 0 = 控制器沒有回傳溫度），"
               "查明原因前不要再跑暖機。")

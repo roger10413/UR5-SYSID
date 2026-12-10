@@ -7,10 +7,10 @@
 2. 模擬一批（剛體模型 + 已知摩擦）：block_result 算回 B、Tc 誤差 < 1%，溫度欄平均正確。
 3. 溫度換算 B30、停止判定（11/30 版：看 B30、最少批數、J0 3%／J1 J2 5%、雜訊放寬、只看 J0～J2、缺資料、11/30 重播）。
    溫度讀不到、批不完整都當缺資料；雜訊放寬的門檻有上限。
-4. 當天溫度係數擬合（含 sd 極小時不丟例外）。
+4. 當天溫度係數擬合（analysis/lib/warmup_fit；含 sd 極小時不丟例外）。
 5. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
 6. main() 端對端（假的 RtdeLogger、不送指令、禁止網路）：FULL 判定完成並寫出紀錄；Ctrl+C 仍送 stopj 並寫出紀錄；
-   溫度係數擬合出錯也照樣寫出紀錄；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
+   上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
    溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前 3 批正常、第 4 批只有一筆溫度
    有問題時先停、不判定完成（檢查順序）；溫度設定為 None 時拒絕執行。
    每個 RtdeLogger 最後都要 stop。
@@ -40,6 +40,8 @@ sys.path.insert(0, os.path.join(ROOT, "analysis", "six_axis"))
 
 import ur5_six_axis_ident as six
 import ur5_six_axis_warmup as wu
+sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
+import warmup_fit as wf  # noqa: E402
 import sim_six_axis as sim
 
 Q0 = list(six.POSES["SIX"]["q_deg"])
@@ -210,17 +212,17 @@ class TempCoef(unittest.TestCase):
     def test_recovers_k(self):
         T = [27.0, 28.0, 29.0, 30.0, 31.0]
         rows = [dict(B=[26.0 * (1 - 0.035 * (t - 30))] * 6, T=[t] * 6, sd_B=[0.3] * 6) for t in T]
-        k, sd = wu.fit_temp_coef(rows, 0)
+        k, sd = wf.fit_temp_coef(rows, 0)
         self.assertAlmostEqual(k, -0.035, delta=0.002)
-        lines, out = wu.temp_coef_report(rows)
+        lines, out = wf.temp_coef_report(rows)
         self.assertTrue(out[0]["ok"])
 
     def test_too_little_temperature_change(self):
         rows = [dict(B=[26.0] * 6, T=[30.0 + 0.1 * i] * 6, sd_B=[0.3] * 6) for i in range(4)]
-        self.assertIsNone(wu.fit_temp_coef(rows, 0))
+        self.assertIsNone(wf.fit_temp_coef(rows, 0))
 
     def test_1130_flags_or_passes(self):
-        lines, out = wu.temp_coef_report(H1130)
+        lines, out = wf.temp_coef_report(H1130)
         self.assertEqual(len(lines), 3)
         self.assertTrue(out[0]["ok"])                             # 11/30 暖機 J0 −3.4 ± 1.6 %/°C，和 −3.3 一致
         self.assertIsNone(out[2]["ok"])                           # J2 −7.9 ± 2.2：差 3.8 但在 2σ 內，不下結論
@@ -229,15 +231,15 @@ class TempCoef(unittest.TestCase):
         """不完整的批 sd_B 可能 ~1e-13（兩點剛好連成直線）：以前 np.linalg.solve 會丟 LinAlgError。"""
         rows = copy.deepcopy(H1130)
         rows[3]["sd_B"][0] = 1e-13
-        lines, out = wu.temp_coef_report(rows)
+        lines, out = wf.temp_coef_report(rows)
         self.assertEqual(len(lines), 3)
-        f = wu.fit_temp_coef(rows, 0)
+        f = wf.fit_temp_coef(rows, 0)
         self.assertTrue(f is None or all(math.isfinite(x) for x in f))
 
     def test_clear_mismatch_flagged(self):
         T = [27.0, 28.0, 29.0, 30.0, 31.0]
         rows = [dict(B=[26.0 * (1 - 0.08 * (t - 30))] * 6, T=[t] * 6, sd_B=[0.05] * 6) for t in T]
-        self.assertFalse(wu.temp_coef_report(rows)[1][0]["ok"])
+        self.assertFalse(wf.temp_coef_report(rows)[1][0]["ok"])
 
 
 class Temperature(unittest.TestCase):
@@ -391,7 +393,6 @@ class MainOffline(unittest.TestCase):
             self.assertEqual(r["n_seg"], [2 * len(wu.BLOCK_SPEEDS)] * 6)
         self.assertIn("結果: 暖機完成", s)
         self.assertIn("B30_0", s)
-        self.assertIn("溫度係數", s)
         want = dict(limit_cap=wu.LIMIT_CAP, n_stable_blocks=wu.N_STABLE_BLOCKS, min_seg=2 * len(wu.BLOCK_SPEEDS),
                     max_minutes=wu.MAX_MINUTES, temp_abort_c=wu.TEMP_ABORT_C, temp_min_valid_c=wu.TEMP_MIN_VALID_C)
         self.assertEqual({k: h[k] for k in want}, want)              # 判定用的設定都要存檔
@@ -499,14 +500,13 @@ class MainOffline(unittest.TestCase):
                 self.assertEqual(self.sent, [])
                 self.assertEqual(os.listdir(out), [])
 
-    def test_fit_failure_does_not_block_logs(self):
-        def boom(*a, **k):
-            raise RuntimeError("測試用")
-
-        d, h, s = self.run_main("QUICK", extra=[mock.patch.object(wu, "temp_coef_report", boom)])
+    def test_no_offline_fit_on_robot(self):
+        # 12/10 起溫度係數擬合只在分析端（analysis/analyze_run.py）：上機程式不做、不存
+        self.assertFalse(hasattr(wu, "temp_coef_report") or hasattr(wu, "fit_temp_coef"))
+        d, h, s = self.run_main("QUICK")
         self.assertEqual(h["result"], "QUICK 完成")
-        self.assertEqual(h["temp_coef_fit"], {})
-        self.assertIn("溫度係數擬合失敗", s)
+        self.assertNotIn("temp_coef_fit", h)
+        self.assertNotIn("溫度係數", s)
         self.assertEqual(self.aborts, [])
 
 

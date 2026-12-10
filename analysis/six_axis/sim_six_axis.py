@@ -8,6 +8,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "robot"))
 import ur5_six_axis_ident as six
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
+import velmod_fit as vf  # noqa: E402
 
 G = 9.81
 LINK_M = [3.7, 8.393, 2.33, 1.219, 1.219, 0.1879]
@@ -17,7 +20,7 @@ TOOL_KG, TOOL_COG = 1.30, np.array([0.001, 0.001, 0.074])
 ROTOR = np.array([1.915, 1.915, 1.915, 0.20, 0.20, 0.20])        # J3～J5 未知，取控制器 J_model 的量級
 B_TRUE = np.array([20.0, 28.0, 30.0, 3.8, 2.8, 4.0])             # 量級同 11/12、11/19 結果
 TC_TRUE = np.array([9.0, 7.3, 7.4, 1.8, 1.55, 1.8])
-K_TRUE = np.array(six.K_AXIS)
+K_TRUE = np.array(cf.K_AXIS)
 
 
 def rnea(q, qd, qdd, pay=TOOL_KG, gravity=True):
@@ -138,10 +141,10 @@ def run(mode, stage, out_dir, noise_a=0.01):
     path = os.path.join(out_dir, f"sim_six_{mode.lower()}_{stage.lower()}.csv")
     write_csv(path, T, Q, QD, QDD, noise_a)
     if mode == "CONSTVEL":
-        return path, six.analyze_constvel(path), None
+        return path, cf.analyze_constvel(path), None
     moving = np.all(np.abs(QD) > 0.02, axis=1)
     Jtrue = np.mean([mass_diag(q) for q in Q[moving][::25]], axis=0)
-    return path, six.analyze_velmod(path, payload_kg=TOOL_KG), Jtrue
+    return path, vf.analyze_velmod(path, payload_kg=TOOL_KG), Jtrue
 
 
 if __name__ == "__main__":

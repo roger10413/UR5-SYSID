@@ -15,6 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "robot")); sys.path.insert(0, HERE)
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
 from six_constvel_drift_1126 import segment_means, fit  # noqa: E402
 
 D = r"F:\cluade_code\ur5\data_1126\SIX"
@@ -32,11 +34,11 @@ if __name__ == "__main__":
     res = []
     for path in runs():
         tag = os.path.basename(path)[-10:-4]
-        r = six.analyze_constvel(path)
+        r = cf.analyze_constvel(path)
         Dd = pd.read_csv(path)
         per = {}
         for j in range(6):
-            df = segment_means(Dd, j, win[j], six.K_AXIS[j])
+            df = segment_means(Dd, j, win[j], cf.K_AXIS[j])
             df["pass"] = df.groupby(df.v.round(5)).cumcount()
             halves = []
             for p in (0, 1):

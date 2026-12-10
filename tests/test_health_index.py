@@ -36,8 +36,10 @@ sys.path.insert(0, os.path.join(ROOT, "analysis", "health"))
 import numpy as np
 import pandas as pd
 import ur5_six_axis_ident as six
-import ur5_j3_const_velocity_ident as cv
 import ur5_six_axis_warmup as wu
+sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
+import constvel_fit as cf  # noqa: E402
+import warmup_fit as wf  # noqa: E402
 import sim_six_axis as sim
 import health_index as hi
 
@@ -105,7 +107,7 @@ class Base(unittest.TestCase):
 
 class Indicators(Base):
     def test_recovers_friction(self):
-        ref = six.analyze_constvel(self.base, speeds=list(hi.FIT_SPEEDS))
+        ref = cf.analyze_constvel(self.base, speeds=list(hi.FIT_SPEEDS))
         for j in range(6):
             r = self.raw[j]
             self.assertEqual((r["n_fit_pos"], r["n_fit_neg"]), (hi.MIN_FIT_SEG, hi.MIN_FIT_SEG), f"J{j} 段數")
@@ -134,14 +136,14 @@ class Indicators(Base):
         win = six.window_bounds(Q0)
         for j in range(6):
             lo, up = win[j]
-            mine = hi.plateau_segments(arr, j, list(hi.FIT_SPEEDS), lo, up, six.K_AXIS[j])
+            mine = hi.plateau_segments(arr, j, list(hi.FIT_SPEEDS), lo, up, cf.K_AXIS[j])
             for d in (+1, -1):
-                ref = six._quiet(cv.analyze_angle_window, self.base, j, six.KT_OUT, d, list(hi.FIT_SPEEDS), lo, up)
+                ref = cf._quiet(cf.analyze_angle_window, self.base, j, cf.KT_OUT, d, list(hi.FIT_SPEEDS), lo, up)
                 got = sorted([g for g in mine if g["d"] == d], key=lambda g: g["t0"])
                 self.assertEqual(len(got), len(ref["segments"]), f"J{j} d={d}")
                 for g, r in zip(got, ref["segments"]):
                     np.testing.assert_array_equal(g["idx"], r["idx"])
-                    self.assertAlmostEqual(g["tau"], r["tau_mean"] * six.K_AXIS[j] / six.KT_OUT, places=9)
+                    self.assertAlmostEqual(g["tau"], r["tau_mean"] * cf.K_AXIS[j] / cf.KT_OUT, places=9)
 
     def test_single_speed_does_not_crash(self):
         """只有一個速度的兩趟（例如中途停止）：回歸無解 → B、Tc 是 NaN，不當掉；τ_f 照算。"""
@@ -209,9 +211,9 @@ class Temperature(Base):
                         self.assertAlmostEqual(c[f"{k}_30"], raw[j][k])
 
     def test_consistent_with_warmup(self):
-        self.assertEqual(tuple(hi.TEMP_COEF["B"][:3]), tuple(wu.B_TEMP_COEF[:3]))
+        self.assertEqual(tuple(hi.TEMP_COEF["B"][:3]), tuple(wf.B_TEMP_COEF[:3]))
         self.assertEqual(hi.TEMP_MIN_VALID_C, wu.TEMP_MIN_VALID_C)
-        self.assertEqual(hi.T_REF_C, wu.T_REF_C)
+        self.assertEqual(hi.T_REF_C, wf.T_REF_C)
         self.assertEqual(sorted(set(wu.BLOCK_SPEEDS)), list(hi.FIT_SPEEDS))
         self.assertIn(hi.LOW_SPEED, six.SPEED_LEVELS)
         self.assertEqual(hi.MIN_FIT_SEG, 2 * len(hi.FIT_SPEEDS))

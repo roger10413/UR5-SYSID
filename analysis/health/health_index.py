@@ -62,9 +62,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "robot"))
-import ur5_six_axis_ident as six            # noqa: E402  只用離線分析函式
-import ur5_j3_const_velocity_ident as cv    # noqa: E402  同上（analyze_angle_window、combine_directions）
+sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
+import constvel_fit as cf   # noqa: E402  定速回歸（analyze_angle_window、combine_directions）、K_AXIS、窗口；不 import 上機程式
 
 # ============================================================
 # 指標定義（改了速度組或配對方式就換 HI_VERSION，快取會全部重算）
@@ -74,7 +73,7 @@ HI_VERSION = "hi-v1"
 POSE = "SIX"
 FIT_SPEEDS = (0.05, 0.08, 0.12, 0.16, 0.20)      # B、Tc 的回歸速度（同暖機程式 BLOCK_SPEEDS）
 LOW_SPEED = 0.02                                  # τ02 的速度
-CURVE_SPEEDS = tuple(six.SPEED_LEVELS)            # 摩擦曲線（FULL 的九檔）
+CURVE_SPEEDS = tuple(cf.SPEED_LEVELS)            # 摩擦曲線（FULL 的九檔）
 MIN_FIT_SEG = 2 * len(FIT_SPEEDS)                 # FULL 每個方向每軸應有 10 段（五檔 × 升速、降速兩趟）
 T_REF_C = 30.0
 TEMP_MIN_VALID_C = 10.0                           # 同暖機程式：低於這個值當成讀不到（控制器讀不到時可能回傳 0）
@@ -300,19 +299,19 @@ def pair_friction(segs, v):
     return float(f.mean()), se, m, idx
 
 
-def run_indicators(path, k_axis=six.K_AXIS, center_deg=None):
+def run_indicators(path, k_axis=cf.K_AXIS, center_deg=None):
     """
     一次六軸定速 FULL → 每軸原始指標（未換算溫度）：
       τ02、se_tau02、n_tau02、T_low；B、sd_B、Tc、sd_Tc、B_pos、B_neg、n_fit_pos、n_fit_neg、T_fit；curve {v: (τ_f, 標準誤)}。
     段落、回歸都用單軸定速的 analyze_angle_window、combine_directions（同 analyze_constvel），已乘 K_AXIS / KT_OUT。
     """
-    center_deg = six.POSES[POSE]["q_deg"] if center_deg is None else center_deg
-    win = six.window_bounds(center_deg)
+    center_deg = cf.SIX_POSE_DEG if center_deg is None else center_deg
+    win = cf.window_bounds(center_deg)
     arr = load_arrays(path)
     out = {}
     for j in range(6):
         lo, hi = win[j]
-        s = k_axis[j] / six.KT_OUT
+        s = k_axis[j] / cf.KT_OUT
         segs = plateau_segments(arr, j, CURVE_SPEEDS, lo, hi, k_axis[j])
         fit_segs = [g for g in segs if any(abs(g["v"] - f) < 1e-9 for f in FIT_SPEEDS)]
         row = dict(n_fit_pos=sum(g["d"] > 0 for g in fit_segs), n_fit_neg=sum(g["d"] < 0 for g in fit_segs))
@@ -320,12 +319,12 @@ def run_indicators(path, k_axis=six.K_AXIS, center_deg=None):
         n_speeds = [len({round(g["v"], 6) for g in fit_segs if g["d"] == d}) for d in (+1, -1)]
         if min(n_speeds) >= 2:                           # 每個方向至少兩個不同速度，回歸才有解
             try:
-                fit = {d: six._quiet(cv.analyze_angle_window, path, j, six.KT_OUT, d, list(FIT_SPEEDS), lo, hi)
+                fit = {d: cf._quiet(cf.analyze_angle_window, path, j, cf.KT_OUT, d, list(FIT_SPEEDS), lo, hi)
                        for d in (+1, -1)}
             except np.linalg.LinAlgError:                # 保險：回歸矩陣奇異就當成沒有結果
                 fit = None
             if fit and "B" in fit[+1] and "B" in fit[-1]:
-                c = six._quiet(cv.combine_directions, fit[+1], fit[-1])
+                c = cf._quiet(cf.combine_directions, fit[+1], fit[-1])
                 row.update(B=c["B"] * s, sd_B=c["sd_B"] * s, Tc=c["Tc"] * s, sd_Tc=c["sd_Tc"] * s,
                            B_pos=c["B_pos"] * s, B_neg=c["B_neg"] * s)
         temps = arr[f"joint_temp_{j}"]
@@ -364,7 +363,7 @@ def compensated(raw_j, j, coef=TEMP_COEF):
     return out
 
 
-def make_rows(run, raw, ok, why, notes, coef=TEMP_COEF, k_axis=six.K_AXIS):
+def make_rows(run, raw, ok, why, notes, coef=TEMP_COEF, k_axis=cf.K_AXIS):
     """一次 × 六軸 → 紀錄列（原始 + 換算 + 是否算數）。段數不足的軸不算數。"""
     st = os.stat(run["path"])
     rows = []
@@ -745,7 +744,7 @@ def analyze(data_root, out_root, baseline_until=None, refresh=False, plot=True, 
         raise HealthDataError(f"{data_root} 的 data_* 裡找不到六軸定速 FULL（six_constvel_six_p*_full_*）")
     warmups, logs = find_warmups(data_root), log_times(data_root)
     cache, cache_src = ({}, None) if refresh else load_cache(out_root)
-    k_axis_str = "/".join(f"{k:g}" for k in six.K_AXIS)
+    k_axis_str = "/".join(f"{k:g}" for k in cf.K_AXIS)
     rows, n_new = [], 0
     for r in runs:
         notes = read_notes(r["day_dir"])

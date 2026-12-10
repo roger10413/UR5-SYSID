@@ -21,6 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_pick_place_ident as pp  # noqa: E402
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
+import pick_place_fit as ppf  # noqa: E402
 
 D = r"F:\cluade_code\ur5\data_1210"
 SIXQ = six.POSES["SIX"]["q_deg"]
@@ -38,7 +41,7 @@ def csvs(sub, pattern):
     return out
 
 
-trim_approach = pp.trim_approach   # 剪掉開頭移到 A 上方那段（12/10 起程式本身也這樣做）
+trim_approach = ppf.trim_approach   # 剪掉開頭移到 A 上方那段（12/10 起程式本身也這樣做）
 
 
 def fit_range(segs, lo, hi):
@@ -47,8 +50,8 @@ def fit_range(segs, lo, hi):
     sn = [s for s in segs if s["d"] < 0 and lo <= abs(s["qd_mean"]) <= hi]
     if len(sp) < 3 or len(sn) < 3:
         return None
-    bp, cp, sbp, scp, _ = pp._fit_direction(sp, +1)
-    bn, cn, sbn, scn, _ = pp._fit_direction(sn, -1)
+    bp, cp, sbp, scp, _ = ppf._fit_direction(sp, +1)
+    bn, cn, sbn, scn, _ = ppf._fit_direction(sn, -1)
     return dict(B=0.5 * (bp + bn), sd_B=0.5 * np.hypot(sbp, sbn), Tc=0.5 * (cp + cn), sd_Tc=0.5 * np.hypot(scp, scn),
                 n=(len(sp), len(sn)))
 
@@ -117,7 +120,7 @@ def compare_pick_six(picks):
         lo, hi = min(lv) - 0.005, max(lv) + 0.005
         six_rows = []
         for f, t in zip(sixes, t_six):
-            w = six.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
+            w = cf.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
             six_rows.append((t, w["B"], w["sd_B"], w["Tc"], w["sd_Tc"], mean_temp(f, j), hhmm(f)))
         print(f"\n   J{j}：速度 {', '.join(f'{v:g}' for v in lv)} rad/s")
         print("      " + "  ".join(f"六軸 {r[6]} B {r[1]:6.2f}±{r[2]:.2f} Tc {r[3]:.3f} T {r[5]:.1f}" for r in six_rows))
@@ -195,8 +198,8 @@ if __name__ == "__main__":
     for p in picks_all:
         st = STAGE_OF(p)
         moves, poses = pp.plan_pick_place(pp.stage_speeds(st))
-        df, k0 = trim_approach(pp.load_csv(p), poses)
-        ok, lines = pp.run_check(df, moves, poses, W)
+        df, k0 = trim_approach(ppf.load_csv(p), poses)
+        ok, lines = ppf.run_check(df, moves, poses, W)
         print(f"-- {st} {hhmm(p)}（剪掉前 {k0} 筆）：{'全部 OK' if ok else '有 FAIL'}")
         print("\n".join("   " + l for l in lines))
 
@@ -213,8 +216,8 @@ if __name__ == "__main__":
     moves, poses = pp.plan_pick_place(pp.stage_speeds("FULL"))
     picks = []
     for p in fulls:
-        df, _ = trim_approach(pp.load_csv(p), poses)
-        r = pp.analyze_transfer(df, W)
+        df, _ = trim_approach(ppf.load_csv(p), poses)
+        r = ppf.analyze_transfer(df, W)
         picks.append((hhmm(p), r, df, p))
         print(f"-- 取放 FULL {hhmm(p)}")
         print("   軸       B      ±      Tc      ±      H̄    段數    速度範圍 [rad/s]   T [°C]")

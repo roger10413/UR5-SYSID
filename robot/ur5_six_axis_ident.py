@@ -15,8 +15,8 @@ UR5 六軸同時鑑別（雛形）—— 一次動作量六軸的 B、Tc（定�
    各軸照單軸速度調變的回歸（tau = J·a + B·v + …）只會抓到自己頻率的成分，得到對角項 J（含轉子）。
    其他軸的耦合（M_ij·a_j）落在別的頻率，正交後只剩修邊造成的少量洩漏（tests 以剛體模型模擬檢查）。
 
-分析沿用單軸程式的函式（ur5_j3_const_velocity_ident.analyze_angle_window、combine_directions，
-ur5_j3_velocity_modulation_ident.analyze_j3_velocity_modulation；兩者都以 joint_index 參數化），每軸各跑一次。
+這支只負責上機（規劃、安全檢查、URScript、記錄），跑完不做分析。分析在本機跑：
+  python analysis/analyze_run.py <資料夾>   （函式在 analysis/lib/：constvel_fit、velmod_fit）
 
 ★★★ 姿態 SIX ★★★
 
@@ -47,8 +47,8 @@ from datetime import datetime
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ur5_j3_const_velocity_ident as cv      # 定速分析（以 joint_index 參數化）
-import ur5_j3_velocity_modulation_ident as vm  # 速度調變分析、RTDE 記錄、URScript 傳送、檢查函式
+import ur5_j3_const_velocity_ident as cv      # 官方 DH 的 fk_frames（安全檢查用）
+import ur5_j3_velocity_modulation_ident as vm  # RTDE 記錄、URScript 傳送、檢查函式
 
 rtde_receive = vm.rtde_receive
 
@@ -73,8 +73,7 @@ POSE_TOL_DEG = 0.5
 GEAR_RATIO = 101
 SAMPLE_HZ = 125.0
 DT = 1.0 / SAMPLE_HZ
-KT_OUT = GEAR_RATIO * 0.1350           # 文獻值 13.64（同單軸程式）；分析結果再乘 K_AXIS / KT_OUT
-K_AXIS = (10.8, 12.03, 12.10, 9.31, 9.31, 9.31)   # 各軸換算比例：J0 11/4 砝碼、J1 J2 11/12 砝碼、J3～J5 暫定（101 × 0.0922）
+# 電流 → 力矩的換算（KT_OUT、K_AXIS）只有分析用，在 analysis/lib/constvel_fit.py
 
 # ---------- 定速 ----------
 SPEED_LEVELS = [0.005, 0.01, 0.02, 0.03, 0.05, 0.08, 0.12, 0.16, 0.20]   # rad/s（同單軸；六軸同時動時 0.20 的法蘭線速度約 0.15 m/s）
@@ -402,120 +401,6 @@ def build_urscript(segs, mode, end_deg=None, dt=DT):
 
 
 # ============================================================
-# 第四部分：離線分析（每軸沿用單軸函式）
-# ============================================================
-
-def _quiet(fn, *a, **k):
-    import io, contextlib
-    with contextlib.redirect_stdout(io.StringIO()):
-        return fn(*a, **k)
-
-
-def analyze_constvel(csv_path, center_deg=POSES["SIX"]["q_deg"], speeds=SPEED_LEVELS, k_axis=K_AXIS, joints=range(6)):
-    """每軸：窗口內、target_qd = ±v 的段落分正反轉回歸，再合併。回傳 {j: dict(B, Tc, H, …)}（已乘 K_AXIS / KT_OUT）。"""
-    win = window_bounds(center_deg)
-    out = {}
-    for j in joints:
-        lo, hi = win[j]
-        rp = _quiet(cv.analyze_angle_window, csv_path, j, KT_OUT, +1, speeds, lo, hi)
-        rn = _quiet(cv.analyze_angle_window, csv_path, j, KT_OUT, -1, speeds, lo, hi)
-        if "B" not in rp or "B" not in rn:
-            out[j] = dict(n_pos=len(rp["segments"]), n_neg=len(rn["segments"]))
-            continue
-        c = _quiet(cv.combine_directions, rp, rn)
-        s = k_axis[j] / KT_OUT
-        out[j] = dict(B=c["B"] * s, sd_B=c["sd_B"] * s, Tc=c["Tc"] * s, sd_Tc=c["sd_Tc"] * s, H=c["H"] * s,
-                      B_pos=c["B_pos"] * s, B_neg=c["B_neg"] * s, n_pos=len(rp["segments"]), n_neg=len(rn["segments"]),
-                      K_used=k_axis[j])
-    return out
-
-
-LINK_M = (3.7, 8.393, 2.33, 1.219, 1.219, 0.1879)        # UR 官方 DH 頁面（UR5，CB3）連桿質量 [kg]
-LINK_COM = ((0, -0.02561, 0.00193), (0.2125, 0, 0.11336), (0.15, 0, 0.0265),
-            (0, -0.0018, 0.01634), (0, 0.0018, 0.01634), (0, 0, -0.001159))   # 重心（各連桿 DH 座標系）[m]
-TOOL_COG = (0.001, 0.001, 0.074)                           # 末端工具重心（法蘭座標，教導器設定）[m]
-
-
-def gravity_torque(q, payload_kg, g=9.81):
-    """撐住重力的六軸力矩 [N·m]（名目模型：官方連桿點質量 + 負載點質量；正負號同 target_moment）。"""
-    fr = fk_frames(q)
-    pts = [(LINK_M[i], fr[i + 1][:3, :3] @ np.array(LINK_COM[i]) + fr[i + 1][:3, 3], i) for i in range(6)]
-    pts.append((payload_kg, fr[6][:3, :3] @ np.array(TOOL_COG) + fr[6][:3, 3], 5))
-    up = np.array([0.0, 0.0, g])
-    return np.array([sum(float(np.cross(c - fr[j][:3, 3], m * up) @ fr[j][:3, 2]) for m, c, i in pts if i >= j)
-                     for j in range(6)])
-
-
-def gravity_compensated_csv(csv_path, payload_kg, k_axis=K_AXIS):
-    """
-    把名目模型的重力（沿實際六軸角度）從電流扣掉，另存 *_gcomp.csv（電流欄 = 電流 − g_j(q)/K_j）。
-    六軸同時動時，第 j 軸的重力隨所有軸改變；單軸回歸的重力項（sin、cos q_j）只描述自己的角度，
-    調變造成的角度振盪會把 ∂g/∂q 的誤差帶進 J（偏差約 −∂g/∂q/ω²，低頻最大）。扣掉名目重力後只剩模型誤差。
-    """
-    import csv as _csv
-    out_path = os.path.splitext(csv_path)[0] + "_gcomp.csv"
-    with open(csv_path, encoding="utf-8") as fi, open(out_path, "w", newline="", encoding="utf-8") as fo:
-        rd = _csv.DictReader(fi)
-        wr = _csv.DictWriter(fo, fieldnames=rd.fieldnames)
-        wr.writeheader()
-        for r in rd:
-            q = [float(r[f"actual_q_{j}"]) for j in range(6)]
-            gq = gravity_torque(q, payload_kg)
-            for j in range(6):
-                r[f"actual_current_{j}"] = float(r[f"actual_current_{j}"]) - gq[j] / k_axis[j]
-            wr.writerow(r)
-    return out_path
-
-
-def analyze_velmod(csv_path, k_axis=K_AXIS, joints=range(6), variant="完整", payload_kg=None):
-    """
-    每軸：自己的條件（頻率 = 基準 + 偏移）、自己的巡航速度，正反轉各跑一次單軸速度調變回歸。
-    payload_kg 不為 None 時先扣掉名目重力（gravity_compensated_csv）。
-    """
-    if payload_kg is not None:
-        csv_path = gravity_compensated_csv(csv_path, payload_kg, k_axis)
-    out = {}
-    for j in joints:
-        conds = joint_conditions(j)
-        s = k_axis[j] / KT_OUT
-        per = {}
-        for d, tag in ((+1, "pos"), (-1, "neg")):
-            r = _quiet(vm.analyze_j3_velocity_modulation, csv_path, j, KT_OUT, d, conds, V_CRUISE[j])
-            for ci, c in r["conditions"].items():
-                J = c["J_variants"].get(variant, c["J"])
-                per.setdefault(ci, {})[tag] = dict(J=J * s, se=c["se_J"] * s, B=c["B_local"] * s,
-                                                   n_seg=c["n_seg"], gain=c["track_gain"],
-                                                   Jm=r["model"].get(ci, {}).get("J_model"))
-        out[j] = dict(conds=conds, per=per, K_used=k_axis[j])
-    return out
-
-
-def summary_lines(mode, res):
-    lines = []
-    if mode == "CONSTVEL":
-        lines.append(f"{'軸':>3}{'B':>10}{'±':>7}{'Tc':>9}{'±':>7}{'H̄':>9}{'段數(正/反)':>13}  K")
-        for j, r in res.items():
-            if "B" not in r:
-                lines.append(f"J{j}  段數不足（正 {r['n_pos']}、反 {r['n_neg']}）")
-                continue
-            lines.append(f"J{j} {r['B']:9.3f}{r['sd_B']:7.3f}{r['Tc']:9.3f}{r['sd_Tc']:7.3f}{r['H']:+9.3f}"
-                         f"{r['n_pos']:>7}/{r['n_neg']:<5}  {r['K_used']}")
-    else:
-        for j, r in res.items():
-            lines.append(f"J{j}（K {r['K_used']}）：")
-            if not r["per"]:
-                lines.append("   沒有結果（每個條件每個方向至少要 2 段；QUICK 只驗證動作，不算 J）")
-            for ci in sorted(r["per"]):
-                f, A = r["conds"][ci]
-                p, n = r["per"][ci].get("pos", {}), r["per"][ci].get("neg", {})
-                jm = p.get("Jm") or n.get("Jm")
-                lines.append(f"   {f:.2f} Hz A={A:.3f}: J+ {p.get('J', float('nan')):.4f}±{p.get('se', float('nan')):.4f}"
-                             f"  J- {n.get('J', float('nan')):.4f}±{n.get('se', float('nan')):.4f}"
-                             f"  J_model {jm if jm is None else round(jm, 4)}")
-    return lines
-
-
-# ============================================================
 # 主程式
 # ============================================================
 
@@ -565,6 +450,7 @@ def main():
     logger.start()
     if not logger.started_ok.wait(timeout=10.0):
         print(f"[中止] RTDE 沒有資料：{logger.error}"); logger.stop(); return
+    status = "未送出"
     try:
         p_ok2, p_lines = vm.check_pose(logger.last_q_full, POSE, POSES, POSE_TOL_DEG)
         print("\n".join(p_lines))
@@ -587,21 +473,23 @@ def main():
             vm.send_abort(ROBOT_IP)
     except KeyboardInterrupt:
         vm.send_abort(ROBOT_IP)
+        status = "使用者中斷"
         print("[中止] 使用者中斷。")
     finally:
         time.sleep(0.5)
         logger.stop()
         print(logger.summary())
-    if not logger.speed_fraction_held():
+    held = logger.speed_fraction_held()
+    if not held:
         print("[警告] 執行中教導器速度滑桿低於 100% 或讀不到，速度、加速度可能不是程式設定值。")
 
-    print("\n===== 離線分析")
-    res = analyze_constvel(csv_path) if MODE == "CONSTVEL" else analyze_velmod(csv_path, payload_kg=float(PAYLOAD_KG))
-    lines = summary_lines(MODE, res)
-    print("\n".join(lines))
+    # 這支不做分析：只記錄這次執行的狀態，分析在本機跑（analysis/analyze_run.py）
+    lines = [f"MODE: {MODE}", f"TEST_STAGE: {TEST_STAGE}", f"結束狀態: {status}",
+             f"速度滑桿全程 100%: {'是' if held else '否（資料作廢）'}", logger.summary()]
     with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"\n存檔：{out_dir}")
+    print("分析在本機跑：python analysis/analyze_run.py <這個資料夾>")
 
 
 if __name__ == "__main__":

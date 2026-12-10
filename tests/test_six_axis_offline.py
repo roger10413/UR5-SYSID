@@ -25,6 +25,8 @@ sys.path.insert(0, os.path.join(ROOT, "analysis", "six_axis"))
 
 import numpy as np
 import ur5_six_axis_ident as six
+sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
+import arm_model as am  # noqa: E402
 import sim_six_axis as sim
 
 Q0 = list(six.POSES["SIX"]["q_deg"])
@@ -153,13 +155,13 @@ class Script(unittest.TestCase):
 
 class Gravity(unittest.TestCase):
     def test_diag(self):
-        g = six.gravity_torque(np.radians([180, -90, 90, -90, -90, 0]), 1.30)
+        g = am.gravity_torque(np.radians([180, -90, 90, -90, -90, 0]), 1.30)
         self.assertAlmostEqual(g[0], 0.0, places=9)
         self.assertAlmostEqual(g[1], -23.3, delta=0.1)
 
     def test_matches_rnea(self):
         q = np.radians([30, -60, 40, -120, 80, 20]); z = np.zeros(6)
-        np.testing.assert_allclose(six.gravity_torque(q, 1.30), sim.rnea(q, z, z), atol=1e-9)
+        np.testing.assert_allclose(am.gravity_torque(q, 1.30), sim.rnea(q, z, z), atol=1e-9)
 
 
 class Simulation(unittest.TestCase):

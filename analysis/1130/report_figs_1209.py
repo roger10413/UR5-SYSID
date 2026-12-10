@@ -20,6 +20,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "robot")); sys.path.insert(0, HERE)
 import ur5_pick_place_ident as pp  # noqa: E402
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
+import pick_place_fit as ppf  # noqa: E402
 from pick_place_1130 import fit_range  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft JhengHei", "Microsoft YaHei", "DejaVu Sans"]
@@ -72,7 +75,7 @@ def levels_for(j, base, picks):
 
 def curve_points(df, j, window):
     """τ_f(v)：同一目標速度的正、反段配對；回傳 [(|v|, τ_f, 誤差)]。"""
-    segs = pp.plateau_segments(df, j, window)
+    segs = ppf.plateau_segments(df, j, window)
     by = {}
     for s in segs:
         by.setdefault((round(abs(s["v"]), 4), s["d"]), []).append(s)
@@ -92,7 +95,7 @@ if __name__ == "__main__":
     R = runs()
     picks = [r for r in R if r["kind"] == "pick"]
     for r in picks:
-        r["res"] = pp.analyze_transfer(r["path"], WP)
+        r["res"] = ppf.analyze_transfer(r["path"], WP)
     base = [0.05, 0.08, 0.12, 0.16, 0.20]
     lv = {j: levels_for(j, base, picks) for j in JOINTS}
     for r in R:
@@ -102,7 +105,7 @@ if __name__ == "__main__":
                 a = fit_range(r["res"][j]["segments"], min(lv[j]) - 0.005, max(lv[j]) + 0.005)
                 r["B"][j], r["sB"][j], r["Tc"][j] = a["B"], a["sd_B"], a["Tc"]
             else:
-                w = six.analyze_constvel(r["path"], center_deg=SIXQ, speeds=lv[j], joints=[j])[j]
+                w = cf.analyze_constvel(r["path"], center_deg=SIXQ, speeds=lv[j], joints=[j])[j]
                 r["B"][j], r["sB"][j], r["Tc"][j] = w["B"], w["sd_B"], w["Tc"]
 
     print("時間序列（每軸只用 0.05 以上、取放也有的速度檔）")

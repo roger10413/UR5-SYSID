@@ -15,6 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
 import ur5_six_axis_warmup as wu  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
 
 D = r"F:\cluade_code\ur5\data_1126\SIX"
 OUT = r"F:\cluade_code\ur5\analysis_1126\warmup_blocks"; os.makedirs(OUT, exist_ok=True)
@@ -41,7 +43,7 @@ def split_halves(path):
 
 if __name__ == "__main__":
     runs = sorted(glob.glob(os.path.join(D, "six_constvel_six_p130_full_*", "six_constvel_*[0-9].csv")))
-    full = [six.analyze_constvel(p) for p in runs]
+    full = [cf.analyze_constvel(p) for p in runs]
     sub = [wu.block_result(p) for p in runs]
     print("1. 整輪：只用 0.05～0.20 的 B ÷ 全部 9 檔的 B − 1")
     for p, f, s in zip(runs, full, sub):

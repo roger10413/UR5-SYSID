@@ -14,6 +14,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_pick_place_ident as pp  # noqa: E402
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
+import pick_place_fit as ppf  # noqa: E402
 
 D = r"F:\cluade_code\ur5\data_1130"
 PQ = glob.glob(os.path.join(D, "PICK", "pick_place_p130_quick_*", "*.csv"))[0]
@@ -33,8 +36,8 @@ def fit_range(segs, lo, hi):
     sn = [s for s in segs if s["d"] < 0 and lo <= abs(s["qd_mean"]) <= hi]
     if len(sp) < 3 or len(sn) < 3:
         return None
-    bp, cp, sbp, _, _ = pp._fit_direction(sp, +1)
-    bn, cn, sbn, _, _ = pp._fit_direction(sn, -1)
+    bp, cp, sbp, _, _ = ppf._fit_direction(sp, +1)
+    bn, cn, sbn, _, _ = ppf._fit_direction(sn, -1)
     return dict(B=0.5 * (bp + bn), sd_B=0.5 * np.hypot(sbp, sbn), Tc=0.5 * (cp + cn), n=(len(sp), len(sn)))
 
 
@@ -42,7 +45,7 @@ if __name__ == "__main__":
     print("== 1. 動作檢查")
     for name, path, stage in (("QUICK", PQ, "QUICK"), ("FULL", PF, "FULL")):
         moves, poses = pp.plan_pick_place(pp.stage_speeds(stage), stations=STATIONS_1130)
-        ok, lines = pp.run_check(path, moves, poses, W)
+        ok, lines = ppf.run_check(path, moves, poses, W)
         print(f"-- {name}：{'全部 OK' if ok else '有 FAIL'}")
         print("\n".join("   " + l for l in lines))
 
@@ -70,7 +73,7 @@ if __name__ == "__main__":
     PFS = sorted(glob.glob(os.path.join(D, "PICK", "pick_place_p130_full_*", "*.csv")))
     SIXF = sorted(glob.glob(os.path.join(D, "SIX", "six_constvel_six_p130_full_*", "six_constvel_*.csv")))
     hhmm = lambda p: os.path.basename(os.path.dirname(p))[-6:-2]
-    picks = [(hhmm(p), pp.analyze_transfer(p, W)) for p in PFS]
+    picks = [(hhmm(p), ppf.analyze_transfer(p, W)) for p in PFS]
 
     def pick_levels(j, base):
         segs = picks[0][1][j]["segments"]
@@ -87,7 +90,7 @@ if __name__ == "__main__":
             lo, hi = min(lv) - 0.005, max(lv) + 0.005
             rows = []
             for tag, f in sixes:
-                w = six.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
+                w = cf.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
                 rows.append((tag, w["B"], w["sd_B"], w["Tc"]))
             for t, r in picks:
                 a = fit_range(r[j]["segments"], lo, hi)

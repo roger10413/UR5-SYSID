@@ -100,7 +100,7 @@ def full_rows(data_root, out_root, log=print):
     runs = hx.find_runs(data_root)
     warmups, logs = hx.find_warmups(data_root), hx.log_times(data_root)
     cache, _ = hx.load_cache(out_root)
-    k_str = "/".join(f"{k:g}" for k in hx.six.K_AXIS)
+    k_str = "/".join(f"{k:g}" for k in hx.cf.K_AXIS)
     rows = []
     for r in runs:
         st = os.stat(r["path"])

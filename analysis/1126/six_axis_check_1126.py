@@ -12,12 +12,15 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
+import velmod_fit as vf  # noqa: E402
 
 SRC = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018\six_velmod_six_p130_full_20261126_092018.csv"
 OUT = os.path.join(os.path.dirname(SRC), "tm_as_current.csv")
 
 
-def make_tm_csv(src=SRC, out=OUT, k_axis=six.K_AXIS):
+def make_tm_csv(src=SRC, out=OUT, k_axis=cf.K_AXIS):
     """actual_current_j ← target_moment_j / K_j（分析會再乘回 K_j）"""
     with open(src, encoding="utf-8") as fi, open(out, "w", newline="", encoding="utf-8") as fo:
         rd = csv.DictReader(fi)
@@ -33,5 +36,5 @@ def make_tm_csv(src=SRC, out=OUT, k_axis=six.K_AXIS):
 if __name__ == "__main__":
     if not os.path.exists(OUT):
         make_tm_csv()
-    res = six.analyze_velmod(OUT, payload_kg=1.30)
-    print("\n".join(six.summary_lines("VELMOD", res)))
+    res = vf.analyze_velmod(OUT, payload_kg=1.30)
+    print("\n".join(cf.summary_lines("VELMOD", res)))

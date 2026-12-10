@@ -19,6 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "robot")); sys.path.insert(0, HERE)
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import velmod_fit as vf  # noqa: E402
 from j1_res_1126 import CONDS, wmean  # noqa: E402
 
 plt.rcParams.update({"font.family": "Microsoft JhengHei", "axes.unicode_minus": False, "font.size": 12,
@@ -185,8 +187,8 @@ def fig2():
 
 def fig3():
     D = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
-    rm = six.analyze_velmod(os.path.join(D, "six_velmod_six_p130_full_20261126_092018_gcomp.csv"))
-    rt = six.analyze_velmod(os.path.join(D, "tm_as_current_gcomp.csv"))
+    rm = vf.analyze_velmod(os.path.join(D, "six_velmod_six_p130_full_20261126_092018_gcomp.csv"))
+    rt = vf.analyze_velmod(os.path.join(D, "tm_as_current_gcomp.csv"))
     fig, axs = plt.subplots(1, 6, figsize=(18, 4.2), sharey=True)
     for j, ax in enumerate(axs):
         for r, col, lab, mk in ((rt, GRAY, "控制器模型力矩當電流（驗證方法）", "s"), (rm, BLUE, "實測電流", "o")):

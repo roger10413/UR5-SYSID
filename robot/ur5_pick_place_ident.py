@@ -28,6 +28,10 @@ UR5 取放情境鑑別（雛形）—— 照工業取放的動作走，從動作
 定速窗口的寬度由最高速度時的加減速距離決定（transfer_windows）：J0 9 圈、J1～J4 各 3 圈、J5 5 圈。
 窗口不到 1 個馬達圈的軸不做定速分析（換站時要重看離線輸出的窗口圈數）。
 
+★★★ 分析不在這支 ★★★
+這支只負責上機：規劃、安全檢查、URScript、記錄，跑完只做動作檢查（pick_place_fit.run_check，決定能不能往下一階段）。
+規劃存成 plan.json；搬運段摩擦、全週期回歸在本機跑：python analysis/analyze_run.py <資料夾>（函式在 analysis/lib/）。
+
 ★★★ 使用前必讀 ★★★
 1. 【新程式，尚未上機】依 TEST_STAGE = QUICK → MID → FULL 執行。
 2. 【取放位置】STATIONS 的 A、B 上方姿態是**預設值，不是現場教導的位置**：請在教導器上確認或重新教導，
@@ -43,6 +47,7 @@ UR5 取放情境鑑別（雛形）—— 照工業取放的動作走，從動作
 8. 【IP 需要你自己再次確認】（第二台 UR5 只改 ROBOT_IP；裸機 PAYLOAD_KG = 0）
 """
 
+import json
 import math
 import os
 import sys
@@ -52,8 +57,11 @@ from datetime import datetime
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ur5_six_axis_ident as six             # 安全檢查門檻、FK、重力模型、K_AXIS
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "analysis", "lib"))
+import ur5_six_axis_ident as six             # 安全檢查門檻、FK
 vm = six.vm                                   # RTDE 記錄、URScript 傳送、檢查函式
+# 跑完的動作檢查（決定能不能往下一個階段）；摩擦分析不在這支，在本機跑 analysis/analyze_run.py
+from pick_place_fit import load_csv, run_check, trim_approach   # noqa: E402
 
 
 # ============================================================
@@ -91,7 +99,6 @@ START_MOVEJ_ACCEL = 0.5
 GEAR_RATIO = six.GEAR_RATIO
 SAMPLE_HZ = six.SAMPLE_HZ
 DT = six.DT
-K_AXIS = six.K_AXIS           # 電流 → 力矩換算比例（同六軸程式）
 QD_MAX = six.QD_MAX
 SAFETY_MARGIN_DEG = six.SAFETY_MARGIN_DEG
 MAX_INITIAL_MOVE_DEG = six.MAX_INITIAL_MOVE_DEG
@@ -105,7 +112,6 @@ SAFE_MIN_DEG = (148.0, -113.0, 37.0, -85.0, -97.0, -22.0)
 SAFE_MAX_DEG = (212.0, -77.0, 89.0, -43.0, -67.0, 22.0)
 
 PAYLOAD_KG = six.PAYLOAD_KG   # 1.30（FT300、夾爪、3D 相機）；教導器負載須相同
-FULL_CYCLE_VMIN = 0.01        # 全週期回歸只用 |qd| 大於此值的樣本 [rad/s]
 
 OUTPUT_DIR = six.OUTPUT_DIR
 
@@ -227,6 +233,12 @@ def transfer_windows(stations=STATIONS, speeds=TRANSFER_SPEEDS, accel=TRANSFER_A
     return out
 
 
+def plan_json(moves, poses, windows):
+    """這次執行的規劃（動作清單、四個姿態、定速窗口），存成 plan.json 給分析端用。"""
+    return json.dumps(dict(test_stage=TEST_STAGE, stations=STATIONS, poses=poses, windows=windows, moves=moves),
+                      ensure_ascii=False, indent=1, default=float)
+
+
 def estimate_total_time(moves, q0_deg=None):
     total = 0.0
     if q0_deg is not None:
@@ -340,233 +352,6 @@ def build_urscript(moves, poses, start_vel=START_MOVEJ_VEL, start_accel=START_MO
 
 
 # ============================================================
-# 第四部分：離線分析
-# ============================================================
-
-def load_csv(csv_path):
-    import pandas as pd
-    return pd.read_csv(csv_path)
-
-
-def plateau_segments(D, j, window, v_min=V_MIN_PLATEAU, tol=1e-4, min_n=10):
-    """
-    第 j 軸在窗口 (lo, hi) [deg] 內的定速段：target_qd 連續保持同一個值（|差| < tol）且 |target_qd| ≥ v_min，
-    而且這一段的實際角度要完整涵蓋窗口（窗口是整數個馬達圈，漣波才會在平均中抵銷）。
-    回傳 [dict(v=目標速度, d=方向, qd_mean, tau_mean, n, t0)]，tau = 電流 × K_AXIS[j]。
-    """
-    lo, hi = window
-    tqd = D[f"target_qd_{j}"].to_numpy()
-    q = np.degrees(D[f"actual_q_{j}"].to_numpy())
-    qd = D[f"actual_qd_{j}"].to_numpy()
-    tau = D[f"actual_current_{j}"].to_numpy() * K_AXIS[j]
-    t = D["timestamp"].to_numpy()
-    flat = np.r_[False, np.abs(np.diff(tqd)) < tol] & (np.abs(tqd) >= v_min)
-    segs = []
-    idx = np.flatnonzero(flat)
-    if len(idx) == 0:
-        return segs
-    for r in np.split(idx, np.flatnonzero(np.diff(idx) != 1) + 1):
-        if len(r) < min_n:
-            continue
-        qq = q[r]
-        if qq.min() > lo or qq.max() < hi:            # 沒有完整涵蓋窗口
-            continue
-        w = r[(qq >= lo) & (qq <= hi)]
-        if len(w) < min_n:
-            continue
-        segs.append(dict(v=float(np.median(tqd[r])), d=int(np.sign(np.median(tqd[r]))), qd_mean=float(qd[w].mean()),
-                         tau_mean=float(tau[w].mean()), n=len(w), t0=float(t[w[0]])))
-    return segs
-
-
-def _fit_direction(segs, d):
-    x = np.array([s["qd_mean"] for s in segs]); y = np.array([s["tau_mean"] for s in segs])
-    X = np.column_stack([x, np.full(len(x), float(d))])
-    c, *_ = np.linalg.lstsq(X, y, rcond=None)
-    res = y - X @ c
-    dof = max(len(y) - 2, 1)
-    sd = np.sqrt(np.diag(res @ res / dof * np.linalg.inv(X.T @ X)))
-    return float(c[0]), float(c[1]), float(sd[0]), float(sd[1]), float(np.sqrt(res @ res / dof))
-
-
-def analyze_transfer(csv_path_or_df, windows, joints=range(6), min_segs=3):
-    """
-    搬運段定速分析：每軸正反方向各自回歸 tau = B·qd + C·方向，再合併
-      B = (B₊ + B₋)/2，Tc = (C₊ + C₋)/2，H̄ = (C₊ − C₋)/2（窗口平均重力保持力矩）。
-    回傳 {j: dict(B, sd_B, Tc, sd_Tc, H, B_pos, B_neg, n_pos, n_neg, v_range, rms)} 或 {j: dict(skip=原因)}。
-    """
-    D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
-    out = {}
-    for j in joints:
-        if windows[j] is None:
-            out[j] = dict(skip="沒有定速窗口（取放中幾乎不動，或行程不到 1 個馬達圈）"); continue
-        segs = plateau_segments(D, j, windows[j])
-        sp, sn = [s for s in segs if s["d"] > 0], [s for s in segs if s["d"] < 0]
-        if len(sp) < min_segs or len(sn) < min_segs:
-            out[j] = dict(skip=f"定速段不足（正 {len(sp)}、反 {len(sn)}，各需 ≥ {min_segs}）", n_pos=len(sp), n_neg=len(sn))
-            continue
-        bp, cp, sbp, scp, rp = _fit_direction(sp, +1)
-        bn, cn, sbn, scn, rn = _fit_direction(sn, -1)
-        vs = [abs(s["qd_mean"]) for s in segs]
-        out[j] = dict(B=0.5 * (bp + bn), sd_B=0.5 * math.hypot(sbp, sbn), Tc=0.5 * (cp + cn), sd_Tc=0.5 * math.hypot(scp, scn),
-                      H=0.5 * (cp - cn), B_pos=bp, B_neg=bn, n_pos=len(sp), n_neg=len(sn), v_range=(min(vs), max(vs)),
-                      rms=0.5 * (rp + rn), segments=segs)
-    return out
-
-
-def trim_approach(D, poses, tol_deg=0.05):
-    """
-    剪掉第一次到達 A 上方（六軸都在 tol_deg 內）之前的樣本，回傳 (D, 剪掉的筆數)；找不到 A 上方就原樣回傳。
-    開頭「從目前位置慢速移到 A 上方」的 movej 不是搬運：從 SIX 出發時它會整段掃過 J2、J3 的窗口，
-    被當成多一次搬運（12/10 QUICK 的 J2、J3 動作檢查 FAIL，搬運段回歸也會混進這一段）。
-    """
-    Q = np.degrees(np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)]))
-    at = np.flatnonzero(np.abs(Q - np.array(poses["A_up"])).max(axis=1) < tol_deg)
-    if len(at) == 0 or at[0] == 0:
-        return D, 0
-    return D.iloc[int(at[0]):].reset_index(drop=True), int(at[0])
-
-
-def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, pose_tol_deg=0.2, xy_tol_m=0.002):
-    """
-    上機後的動作檢查（QUICK 跑完就看這個決定能不能往 MID、FULL 走），回傳 (ok, lines)：
-    1. 搬運段定速段：每軸、每方向抓到的段數 = 規劃的搬運次數；每段 target_qd 和規劃的定速段速度相差 < qd_rel_tol。
-       （程式靠「target_qd 固定」找定速段；抓不到就表示控制器的 movej 速度曲線不是規劃的梯形。）
-    2. 取放停留姿態：A、B 下方停留時的實際角度和程式 IK 算的下方姿態相差 < pose_tol_deg（控制器選的 IK 解相同）。
-    3. 下降、上升是垂直的：在兩站附近、低於上方高度、而且 J0 停在該站角度（movel 時 J0 不動）的樣本，
-       法蘭水平偏移 < xy_tol_m。（只看高度會把「往較低一站搬運」的開頭也算進來。）
-    """
-    D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
-    D, _ = trim_approach(D, poses)                            # 開頭移到 A 上方那段不算搬運
-    lines, ok = [], True
-    mj = [m for m in moves if m["kind"] == "movej"]
-    for j in range(6):
-        if windows[j] is None:
-            continue
-        segs = plateau_segments(D, j, windows[j])
-        plan = {d: sorted(abs(m["qd_plateau"][j]) for m in mj if m["d"] == d) for d in (+1, -1)}
-        sgn = 1 if (poses["B_up"][j] - poses["A_up"][j]) > 0 else -1          # A→B 時第 j 軸的轉向
-        got = {d: sorted(abs(s["v"]) for s in segs if s["d"] == d * sgn) for d in (+1, -1)}
-        good = all(len(got[d]) == len(plan[d]) for d in (+1, -1))
-        err = max([abs(g - p) / p for d in (+1, -1) for g, p in zip(got[d], plan[d])] + [0.0]) if good else float("nan")
-        good = good and err < qd_rel_tol
-        ok &= good
-        lines.append(f"[{'OK' if good else 'FAIL'}] J{j} 定速段 A→B {len(got[1])}/{len(plan[1])}、B→A {len(got[-1])}/{len(plan[-1])} 段，"
-                     f"target_qd 與規劃最大相差 {err * 100:.2f}%")
-    Q = np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)])[::step]
-    TQD = np.column_stack([D[f"target_qd_{j}"].to_numpy() for j in range(6)])[::step]
-    P =np.array([six.fk_frames(q)[6][:3, 3] for q in Q])
-    for name in ("A", "B"):
-        up, dn = np.array(flange_pos(poses[name + "_up"])), np.array(flange_pos(poses[name + "_down"]))
-        near = np.linalg.norm(P[:, :2] - up[:2], axis=1) < 0.05
-        j0_here = np.abs(np.degrees(Q[:, 0]) - poses[name + "_up"][0]) < 0.05
-        low = near & j0_here & (P[:, 2] < up[2] - 0.005)
-        still = low & (np.abs(TQD).max(axis=1) < 1e-4) & (P[:, 2] < dn[2] + 0.005)
-        if still.sum() == 0:
-            ok = False; lines.append(f"[FAIL] {name} 找不到下方停留的樣本"); continue
-        dq = np.abs(np.degrees(np.median(Q[still], axis=0)) - np.array(poses[name + "_down"])).max()
-        xy = np.linalg.norm(P[low, :2] - up[:2], axis=1).max()
-        g1, g2 = dq < pose_tol_deg, xy < xy_tol_m
-        ok &= bool(g1 and g2)
-        lines.append(f"[{'OK' if g1 else 'FAIL'}] {name} 下方停留姿態和程式 IK 最大相差 {dq:.3f}°（須 < {pose_tol_deg}°）")
-        lines.append(f"[{'OK' if g2 else 'FAIL'}] {name} 下降、上升的法蘭水平偏移最大 {xy * 1000:.2f} mm（須 < {xy_tol_m * 1000:.0f} mm）")
-    return ok, lines
-
-
-LINK_M, LINK_COM, TOOL_COG = six.LINK_M, six.LINK_COM, six.TOOL_COG
-
-
-def rigid_body_torque(q, qd, qdd, payload_kg, gravity=True, g=9.81):
-    """名目剛體逆動力學（Newton–Euler；官方連桿質量、重心當點質量 + 負載點質量；不含轉子、摩擦）[N·m]。"""
-    fr = six.fk_frames(q)
-    z = [f[:3, 2] for f in fr]; p = [f[:3, 3] for f in fr]
-    w, dw = np.zeros(3), np.zeros(3)
-    a = np.array([0.0, 0.0, g if gravity else 0.0])
-    Fl, Ml = [], []
-    for i in range(6):
-        w_new = w + z[i] * qd[i]
-        dw = dw + z[i] * qdd[i] + np.cross(w, z[i] * qd[i])
-        w = w_new
-        R = fr[i + 1][:3, :3]
-        bodies = [(LINK_M[i], np.array(LINK_COM[i]))] + ([(payload_kg, np.array(TOOL_COG))] if i == 5 else [])
-        F, M = np.zeros(3), np.zeros(3)
-        for m, com in bodies:
-            r = R @ com + p[i + 1] - p[i]
-            f = m * (a + np.cross(dw, r) + np.cross(w, np.cross(w, r)))
-            F += f; M += np.cross(r, f)
-        Fl.append(F); Ml.append(M)
-        dd = p[i + 1] - p[i]
-        a = a + np.cross(dw, dd) + np.cross(w, np.cross(w, dd))
-    tau, f, n = np.zeros(6), np.zeros(3), np.zeros(3)
-    for i in range(5, -1, -1):
-        n = Ml[i] + n + np.cross(p[i + 1] - p[i], f)
-        f = Fl[i] + f
-        tau[i] = n @ z[i]
-    return tau
-
-
-def analyze_full_cycle(csv_path_or_df, payload_kg, joints=range(6), v_min=FULL_CYCLE_VMIN, step=1):
-    """
-    全週期回歸（參考，含 movel 取放段與加減速）：
-      y_j = 電流 × K_j − 名目剛體力矩_j(q, qd, target_qdd)
-      y_j = J_r·qdd_j + B·qd_j + Tc·sign(qd_j) + c₀ + c₁·g_j(q)
-    J_r：轉子＋對角慣量誤差；c₀、c₁·g_j：重力模型的偏差。只用 |qd_j| > v_min 的樣本（離開低速、靜止區）。
-    假設摩擦對速度是直線 —— 手腕在低速是彎的（11/26），結果只當參考，和定速分析比。
-    """
-    D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
-    D = D.iloc[::step].reset_index(drop=True)
-    Q = D[[f"actual_q_{j}" for j in range(6)]].to_numpy()
-    QD = D[[f"actual_qd_{j}" for j in range(6)]].to_numpy()
-    if all(f"target_qdd_{j}" in D for j in range(6)) and D[[f"target_qdd_{j}" for j in range(6)]].notna().all().all():
-        QDD = D[[f"target_qdd_{j}" for j in range(6)]].to_numpy()
-    else:
-        QDD = np.gradient(D[[f"target_qd_{j}" for j in range(6)]].to_numpy(), D["timestamp"].to_numpy(), axis=0)
-    moving = np.any(np.abs(QD) > v_min, axis=1)
-    TRB = np.zeros_like(Q); G = np.zeros_like(Q)
-    for k in np.flatnonzero(moving):
-        TRB[k] = rigid_body_torque(Q[k], QD[k], QDD[k], payload_kg)
-        G[k] = six.gravity_torque(Q[k], payload_kg)
-    out = {}
-    for j in joints:
-        m = np.abs(QD[:, j]) > v_min
-        if m.sum() < 50:
-            out[j] = dict(skip=f"動作樣本不足（{int(m.sum())}）"); continue
-        y = D[f"actual_current_{j}"].to_numpy()[m] * K_AXIS[j] - TRB[m, j]
-        X = np.column_stack([QDD[m, j], QD[m, j], np.sign(QD[m, j]), np.ones(m.sum()), G[m, j]])
-        c, *_ = np.linalg.lstsq(X, y, rcond=None)
-        res = y - X @ c
-        dof = max(len(y) - X.shape[1], 1)
-        sd = np.sqrt(np.diag(res @ res / dof * np.linalg.pinv(X.T @ X)))
-        out[j] = dict(J_r=float(c[0]), sd_J_r=float(sd[0]), B=float(c[1]), sd_B=float(sd[1]), Tc=float(c[2]),
-                      sd_Tc=float(sd[2]), c0=float(c[3]), c1=float(c[4]), n=int(m.sum()), rms=float(np.sqrt(res @ res / dof)))
-    return out
-
-
-def summary_lines(res_t, res_f, windows):
-    lines = ["搬運段定速分析（主要結果；± 為以段為點的回歸標準差）",
-             f"{'軸':>3}{'窗口 [deg]':>20}{'B':>9}{'±':>7}{'Tc':>8}{'±':>7}{'H̄':>8}{'段數(正/反)':>12}{'速度範圍 [rad/s]':>18}"]
-    for j in range(6):
-        r = res_t.get(j, {})
-        w = windows[j]
-        ws = f"{w[0]:.1f}～{w[1]:.1f}" if w else "—"
-        if "B" not in r:
-            lines.append(f"J{j} {ws:>19}  {r.get('skip', '未分析')}")
-            continue
-        lines.append(f"J{j} {ws:>19}{r['B']:9.3f}{r['sd_B']:7.3f}{r['Tc']:8.3f}{r['sd_Tc']:7.3f}{r['H']:+8.3f}"
-                     f"{r['n_pos']:>7}/{r['n_neg']:<4}{r['v_range'][0]:>10.3f}～{r['v_range'][1]:.3f}")
-    if res_f:
-        lines += ["", "全週期回歸（參考；扣名目剛體模型，tau = J_r·qdd + B·qd + Tc·sign(qd) + 重力修正）",
-                  f"{'軸':>3}{'J_r':>9}{'±':>7}{'B':>9}{'±':>7}{'Tc':>8}{'±':>7}{'樣本':>8}{'rms':>8}"]
-        for j in range(6):
-            r = res_f.get(j, {})
-            if "B" not in r:
-                lines.append(f"J{j}  {r.get('skip', '未分析')}"); continue
-            lines.append(f"J{j} {r['J_r']:9.3f}{r['sd_J_r']:7.3f}{r['B']:9.3f}{r['sd_B']:7.3f}{r['Tc']:8.3f}{r['sd_Tc']:7.3f}"
-                         f"{r['n']:8d}{r['rms']:8.3f}")
-    return lines
-
-
-# ============================================================
 # 主程式
 # ============================================================
 
@@ -614,6 +399,7 @@ def main():
     logger.start()
     if not logger.started_ok.wait(timeout=10.0):
         print(f"[中止] RTDE 沒有資料：{logger.error}"); logger.stop(); return
+    status = "未送出"
     try:
         q_now = [math.degrees(x) for x in logger.last_q_full]
         s_ok, s_msg = six.check_start_position(q_now, poses["A_up"])
@@ -625,6 +411,8 @@ def main():
         script = build_urscript(moves, poses)
         with open(os.path.join(out_dir, "program.script"), "w", encoding="utf-8") as fh:
             fh.write(script)
+        with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:   # 分析端用（不必 import 這支）
+            fh.write(plan_json(moves, poses, windows))
         planned = estimate_total_time(moves, q_now)
         vm.send_urscript(ROBOT_IP, script)
         print(f"已送出程式，預估 {planned / 60:.1f} 分鐘；Ctrl+C 中止（會送 stopj）。")
@@ -634,30 +422,32 @@ def main():
             vm.send_abort(ROBOT_IP)
     except KeyboardInterrupt:
         vm.send_abort(ROBOT_IP)
+        status = "使用者中斷"
         print("[中止] 使用者中斷。")
     finally:
         time.sleep(0.5)
         logger.stop()
         print(logger.summary())
-    if not logger.speed_fraction_held():
+    held = logger.speed_fraction_held()
+    if not held:
         print("[警告] 執行中教導器速度滑桿低於 100% 或讀不到，速度、加速度可能不是程式設定值。")
 
-    print("\n===== 離線分析")
+    # 只做動作檢查（QUICK 跑完決定能不能往 MID、FULL）；摩擦分析在本機跑 analysis/analyze_run.py
+    print("\n===== 動作檢查")
     D, n_cut = trim_approach(load_csv(csv_path), poses)   # 剪掉開頭移到 A 上方那段（不是搬運）
     if n_cut:
-        print(f"開頭移到 A 上方的 {n_cut} 筆樣本不列入分析。")
+        print(f"開頭移到 A 上方的 {n_cut} 筆樣本不列入檢查。")
     elif not len(D) or np.abs(np.degrees([D[f"actual_q_{j}"].iloc[0] for j in range(6)]) - np.array(poses["A_up"])).max() >= 0.05:
         print("[注意] 資料裡找不到 A 上方的姿態，沒有剪掉開頭（中途中止？）。")
     c_ok, c_lines = run_check(D, moves, poses, windows)
-    print("動作檢查：\n" + "\n".join(c_lines))
+    print("\n".join(c_lines))
     print("→ 全部 OK 才往下一個階段" if c_ok else "→ [注意] 有 FAIL：先別往下一個階段，把 CSV 帶回來看")
-    res_t = analyze_transfer(D, windows)
-    res_f = analyze_full_cycle(D, float(PAYLOAD_KG), step=2) if TEST_STAGE != "QUICK" else {}
-    lines = ["動作檢查"] + c_lines + [""] + summary_lines(res_t, res_f, windows)
-    print("\n".join(lines))
+    lines = [f"TEST_STAGE: {TEST_STAGE}", f"結束狀態: {status}", f"速度滑桿全程 100%: {'是' if held else '否（資料作廢）'}",
+             "", "動作檢查"] + c_lines
     with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"\n存檔：{out_dir}")
+    print("摩擦分析在本機跑：python analysis/analyze_run.py <這個資料夾>")
 
 
 if __name__ == "__main__":

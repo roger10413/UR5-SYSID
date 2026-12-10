@@ -10,6 +10,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import constvel_fit as cf  # noqa: E402
 
 SRC = r"F:\cluade_code\ur5\data_1126\SIX\six_constvel_six_p130_full_20261126_090545\six_constvel_six_p130_full_20261126_090545.csv"
 
@@ -45,7 +47,7 @@ if __name__ == "__main__":
     win = six.window_bounds(six.POSES["SIX"]["q_deg"])
     print(f"{'軸':>3}{'B 升':>8}{'B 降':>8}{'差':>7}{'Tc 升':>8}{'Tc 降':>8}{'溫度 升→降 °C':>16}")
     for j in range(6):
-        df = segment_means(D, j, win[j], six.K_AXIS[j])
+        df = segment_means(D, j, win[j], cf.K_AXIS[j])
         # 每個 (速度, 方向) 第一次出現 = 升速趟，第二次 = 降速趟
         df["key"] = df.v.round(5)
         df["pass"] = df.groupby("key").cumcount()

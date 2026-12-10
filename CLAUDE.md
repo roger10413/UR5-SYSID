@@ -11,7 +11,7 @@ UR5 CB3 各關節（J0～J5）摩擦與慣量鑑別，目標是關節健康監�
    - 需要上機時，把完整指令交給使用者，由使用者在自己的終端機執行。使用者的全域設定有一個 PreToolUse hook 會擋下這類指令；**不要改寫指令繞過它**。
 2. **不得更動（會改變實驗的物理意義，且已通過審查）**，要改必須先跟使用者討論：
    - 軌跡生成：各程式的 `build_urscript`、`build_full_urscript`、`build_block_urscript`、`build_end_urscript`、`build_movej_script` 的運動段（速度、角度窗口、調變條件）。
-   - 回歸模型：`analyze_angle_window`、`combine_directions`、各 `analyze_*_velocity_modulation`、`analyze_const_accel_v3` 的模型式（例如 `tau = B·qd + Tc·sign(qd)`、`tau = J·qdd + B·qd + Tc·sign(qd)` 與重力項 `G_s·sin q + G_c·cos q`）。
+   - 回歸模型（六軸、暖機、取放用的在 `analysis/lib/`，單軸程式各自有一份）：`analyze_angle_window`、`combine_directions`、各 `analyze_*_velocity_modulation`、`analyze_const_accel_v3` 的模型式（例如 `tau = B·qd + Tc·sign(qd)`、`tau = J·qdd + B·qd + Tc·sign(qd)` 與重力項 `G_s·sin q + G_c·cos q`）。
    - 常數：`KT_OUT`、`SPEED_LEVELS`、`CONDITIONS`、`T_MOD`、`POSES`（`ur5_goto_pose.py` 的姿態必須與各程式的 `POSES` 完全相同，離線測試會逐一比對）。
    - URScript 結構：第一行 `def` 頂格，其餘行至少縮排一格；用 `speedj` / `stopj` / `movej`。
 3. **安全相關的修改要先跟使用者討論**：`safety_check`、`send_abort`、`wait_for_motion_complete`、`check_speed_fraction`、`check_pose`、`check_start_position`、`check_payload_setting`、`check_payload_entry`、`check_initial_move`、`check_j0_window`、`check_flange_speed`、`temperature_abort`，以及 `J0_SAFE_*`～`J5_SAFE_*`、`MAX_INITIAL_MOVE_DEG`、`MAX_EXCURSION_DEG`、`PAYLOAD_KG`、法蘭高度（≥ 0.40 m）與線速度上限。
@@ -41,7 +41,12 @@ uv run --no-project --python 3.11 --with numpy --with pandas python -m unittest 
 
 ## 4. 目錄
 
-- `robot/`：上機腳本（會送指令給機械臂），各程式也含離線分析函式。
+- `robot/`：上機腳本（會送指令給機械臂）。舊的單軸程式還含離線分析函式；六軸、暖機、取放三支（12/10 起）只負責上機，
+  跑完不做分析（取放只做動作檢查、暖機每批算 B30 決定停不停，這兩件事 import `analysis/lib/`）。
+- `analysis/lib/`：分析函式（`constvel_fit`、`velmod_fit`、`arm_model`、`warmup_fit`、`pick_place_fit`），**不得 import `robot/`**；
+  和上機程式重複的常數由 `tests/test_analysis_lib.py` 逐一比對。改 `constvel_fit.analyze_constvel`、`warmup_fit.compensate`、
+  `pick_place_fit.run_check`／`trim_approach` 會改到上機時的判斷：要跑測試、3080 要 `git pull`；其他分析改動不用動上機程式。
+- `analysis/analyze_run.py`：上機資料夾的離線分析（取代以前上機程式跑完印的結果），`python analysis/analyze_run.py <資料夾>`。
 - `tests/`：離線測試（假 RTDE、封鎖網路）。
 - `analysis/<日期>/`：各次上機的分析；`analysis/six_axis/` 是六軸模擬。
 - `docs/`：上機計畫、審查說明、實驗規劃。

@@ -10,14 +10,16 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "robot"))
 import ur5_six_axis_ident as six  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
+import velmod_fit as vf  # noqa: E402
 
 D = r"F:\cluade_code\ur5\data_1126\SIX\six_velmod_six_p130_full_20261126_092018"
 MEAS = os.path.join(D, "six_velmod_six_p130_full_20261126_092018_gcomp.csv")
 TM = os.path.join(D, "tm_as_current_gcomp.csv")      # six_axis_check_1126.py 產生
 
 if __name__ == "__main__":
-    rm = six.analyze_velmod(MEAS)
-    rt = six.analyze_velmod(TM)
+    rm = vf.analyze_velmod(MEAS)
+    rt = vf.analyze_velmod(TM)
     print(f"{'軸':>3}{'f':>6}{'A':>7}{'J實測':>9}{'J模型力矩':>10}{'ΔJ':>8}{'B_local':>9}{'ΔJ/B [ms]':>11}")
     for j in range(6):
         taus = []
