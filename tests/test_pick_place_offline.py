@@ -186,6 +186,44 @@ class SimPickPlace(unittest.TestCase):
         self.assertTrue(any(l.startswith("[FAIL] J0 定速段") for l in lines))
         self.assertTrue(any("[FAIL] A 下方停留姿態" in l for l in lines))
 
+    def _with_approach_from_six(self):
+        """模擬資料前面接一段「從 SIX 等速 movej 到 A 上方」（12/10 QUICK 的情況：J2、J3 會整段掃過窗口）。"""
+        import pandas as pd
+        moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
+        q0, q1 = np.radians(pp.six.POSES["SIX"]["q_deg"]), np.radians(poses["A_up"])
+        dq = q1 - q0
+        v = 0.15 * dq / np.abs(dq).max()                                   # 帶頭軸 0.15 rad/s，六軸同時到
+        n = int(np.abs(dq).max() / 0.15 / pp.DT)
+        s = np.linspace(0.0, 1.0, n, endpoint=False)
+        pre = pd.DataFrame({c: np.full(n, self.D[c].iloc[0]) for c in self.D.columns})
+        pre["timestamp"] = self.D["timestamp"].iloc[0] - (n - np.arange(n)) * pp.DT
+        for j in range(6):
+            pre[f"actual_q_{j}"] = q0[j] + s * dq[j]
+            pre[f"target_qd_{j}"] = v[j]
+            pre[f"actual_qd_{j}"] = v[j]
+        return pd.concat([pre, self.D], ignore_index=True), moves, poses, n
+
+    def test_approach_from_six_is_not_a_transfer(self):
+        D, moves, poses, n = self._with_approach_from_six()
+        # 前提：這段真的會被當成定速段（沒剪的話 J2、J3 會多一段）
+        for j in (2, 3):
+            self.assertEqual(len(pp.plateau_segments(D, j, self.W[j])),
+                             len(pp.plateau_segments(self.D, j, self.W[j])) + 1, f"J{j}")
+        D2, cut = pp.trim_approach(D, poses)
+        self.assertEqual(cut, n)
+        self.assertEqual(len(D2), len(self.D))
+        ok, lines = pp.run_check(D, moves, poses, self.W)               # run_check 自己會剪
+        self.assertTrue(ok, "\n".join(lines))
+        r = pp.analyze_transfer(D2, self.W)
+        for j in range(6):
+            self.assertEqual((r[j]["n_pos"], r[j]["n_neg"]), (3, 3), f"J{j}")
+
+    def test_trim_approach_noop_when_starting_at_a(self):
+        moves, poses = pp.plan_pick_place([0.08, 0.20, 0.30])
+        D2, cut = pp.trim_approach(self.D, poses)
+        self.assertEqual(cut, 0)
+        self.assertIs(D2, self.D)
+
     def test_summary(self):
         lines = pp.summary_lines(pp.analyze_transfer(self.D, self.W), {}, self.W)
         for j in range(6):

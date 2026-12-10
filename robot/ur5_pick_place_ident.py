@@ -414,6 +414,19 @@ def analyze_transfer(csv_path_or_df, windows, joints=range(6), min_segs=3):
     return out
 
 
+def trim_approach(D, poses, tol_deg=0.05):
+    """
+    剪掉第一次到達 A 上方（六軸都在 tol_deg 內）之前的樣本，回傳 (D, 剪掉的筆數)；找不到 A 上方就原樣回傳。
+    開頭「從目前位置慢速移到 A 上方」的 movej 不是搬運：從 SIX 出發時它會整段掃過 J2、J3 的窗口，
+    被當成多一次搬運（12/10 QUICK 的 J2、J3 動作檢查 FAIL，搬運段回歸也會混進這一段）。
+    """
+    Q = np.degrees(np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)]))
+    at = np.flatnonzero(np.abs(Q - np.array(poses["A_up"])).max(axis=1) < tol_deg)
+    if len(at) == 0 or at[0] == 0:
+        return D, 0
+    return D.iloc[int(at[0]):].reset_index(drop=True), int(at[0])
+
+
 def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, pose_tol_deg=0.2, xy_tol_m=0.002):
     """
     上機後的動作檢查（QUICK 跑完就看這個決定能不能往 MID、FULL 走），回傳 (ok, lines)：
@@ -424,6 +437,7 @@ def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, po
        法蘭水平偏移 < xy_tol_m。（只看高度會把「往較低一站搬運」的開頭也算進來。）
     """
     D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
+    D, _ = trim_approach(D, poses)                            # 開頭移到 A 上方那段不算搬運
     lines, ok = [], True
     mj = [m for m in moves if m["kind"] == "movej"]
     for j in range(6):
@@ -441,10 +455,7 @@ def run_check(csv_path_or_df, moves, poses, windows, step=5, qd_rel_tol=0.02, po
                      f"target_qd 與規劃最大相差 {err * 100:.2f}%")
     Q = np.column_stack([D[f"actual_q_{j}"].to_numpy() for j in range(6)])[::step]
     TQD = np.column_stack([D[f"target_qd_{j}"].to_numpy() for j in range(6)])[::step]
-    at_a = np.flatnonzero(np.abs(np.degrees(Q) - np.array(poses["A_up"])).max(axis=1) < 0.05)
-    k0 = int(at_a[0]) if len(at_a) else 0                     # 跳過開頭從目前位置慢速移到 A 上方的那段
-    Q, TQD = Q[k0:], TQD[k0:]
-    P = np.array([six.fk_frames(q)[6][:3, 3] for q in Q])
+    P =np.array([six.fk_frames(q)[6][:3, 3] for q in Q])
     for name in ("A", "B"):
         up, dn = np.array(flange_pos(poses[name + "_up"])), np.array(flange_pos(poses[name + "_down"]))
         near = np.linalg.norm(P[:, :2] - up[:2], axis=1) < 0.05
@@ -632,7 +643,11 @@ def main():
         print("[警告] 執行中教導器速度滑桿低於 100% 或讀不到，速度、加速度可能不是程式設定值。")
 
     print("\n===== 離線分析")
-    D = load_csv(csv_path)
+    D, n_cut = trim_approach(load_csv(csv_path), poses)   # 剪掉開頭移到 A 上方那段（不是搬運）
+    if n_cut:
+        print(f"開頭移到 A 上方的 {n_cut} 筆樣本不列入分析。")
+    elif not len(D) or np.abs(np.degrees([D[f"actual_q_{j}"].iloc[0] for j in range(6)]) - np.array(poses["A_up"])).max() >= 0.05:
+        print("[注意] 資料裡找不到 A 上方的姿態，沒有剪掉開頭（中途中止？）。")
     c_ok, c_lines = run_check(D, moves, poses, windows)
     print("動作檢查：\n" + "\n".join(c_lines))
     print("→ 全部 OK 才往下一個階段" if c_ok else "→ [注意] 有 FAIL：先別往下一個階段，把 CSV 帶回來看")
