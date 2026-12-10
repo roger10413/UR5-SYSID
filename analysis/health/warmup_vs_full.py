@@ -79,6 +79,22 @@ def find_warmup_days(data_root):
     return out
 
 
+def fulls_for_warmup(wd, days, rows):
+    """
+    這次暖機之後、同一天下一次暖機開始之前、算數的六軸 FULL。
+    12/10 午餐時關機、下午重新暖機：上午的暖機只和上午的 FULL 比，下午的只和下午的比。
+    """
+    nxt = min([w["t0"] for w in days if w["day"] == wd["day"] and w["t0"] > wd["t0"]], default=None)
+    out = []
+    for r in rows:
+        if r["day"] != wd["day"] or not int(r["eligible"]):
+            continue
+        t = datetime.strptime(f"{r['day']} {r['time']}", "%Y-%m-%d %H:%M:%S")
+        if t > wd["t0"] and (nxt is None or t < nxt):
+            out.append(r)
+    return out
+
+
 def full_rows(data_root, out_root, log=print):
     """所有六軸定速 FULL → health_index 的紀錄列（有快取就用快取）。"""
     runs = hx.find_runs(data_root)
@@ -147,8 +163,7 @@ def analyze(data_root, out_root, n_tail=N_TAIL, plot=True, now=None, log=print):
     L.append(f"資料根目錄 {data_root}；暖機尾段 = 最後 {n_tail} 批；MDC 來自 health_index（基準 < 3 天為同日重複估的下限）")
 
     for wd in days:
-        fulls = [r for r in rows if r["day"] == wd["day"] and int(r["eligible"])
-                 and datetime.strptime(f"{r['day']} {r['time']}", "%Y-%m-%d %H:%M:%S") > wd["t0"]]
+        fulls = fulls_for_warmup(wd, days, rows)
         if not fulls:
             L.append(f"\n■ {wd['day']}：暖機之後沒有算數的六軸 FULL，跳過")
             continue

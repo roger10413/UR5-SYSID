@@ -85,6 +85,21 @@ class TestFindWarmupDays(unittest.TestCase):
         self.assertEqual(t_end.replace(microsecond=0), datetime(2026, 12, 10, 9, 11, 30))
 
 
+class TestFullsForWarmup(unittest.TestCase):
+    def test_split_by_next_warmup(self):
+        """同一天暖機兩次（12/10 午餐後重新暖機）：每次暖機只配到它之後、下一次暖機之前的 FULL。"""
+        days = [dict(day="2026-12-10", t0=datetime(2026, 12, 10, 10, 49)),
+                dict(day="2026-12-10", t0=datetime(2026, 12, 10, 14, 19)),
+                dict(day="2026-12-11", t0=datetime(2026, 12, 11, 9, 0))]
+        rows = [dict(day="2026-12-10", time=t, eligible=e) for t, e in
+                (("10:30:00", 1), ("11:00:00", 1), ("13:00:00", 0), ("14:31:40", 1), ("15:20:08", 1))]
+        rows.append(dict(day="2026-12-11", time="09:20:00", eligible=1))
+        pick = lambda w: [r["time"] for r in wf.fulls_for_warmup(w, days, rows)]
+        self.assertEqual(pick(days[0]), ["11:00:00"])                       # 暖機前、不算數的、下午的都不要
+        self.assertEqual(pick(days[1]), ["14:31:40", "15:20:08"])
+        self.assertEqual(pick(days[2]), ["09:20:00"])
+
+
 class TestPremise(unittest.TestCase):
     def test_warmup_speeds_equal_fit_speeds(self):
         self.assertEqual(sorted(set(wu.BLOCK_SPEEDS)), sorted(hx.FIT_SPEEDS))

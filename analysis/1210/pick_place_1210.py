@@ -6,8 +6,9 @@
 2. 上機的 program.script 和目前程式產生的是否相同。
 3. 取放 FULL 的搬運段摩擦（剪掉開頭那段後重算）。
 4. 取放 vs 六軸 FULL：每軸只用兩者都有的速度範圍，各自回歸 B、Tc（六軸用 analyze_constvel 指定速度檔，
-   取放用同一個範圍內的定速段），並列出時間與該軸平均溫度。姿態不同（取放是兩站之間、六軸是 SIX），
-   重力負載不同，Tc、B 不一定要相等；這裡先看差多少、跨次是否穩定。
+   取放用同一個範圍內的定速段）。每次取放用前後兩次六軸對時間線性內插到取放的時間中點再比；
+   沒被夾住的（取放 #1 後面接午餐）只和前一次六軸比，不列入平均。姿態不同（取放是兩站之間、六軸是 SIX），
+   重力負載不同，Tc、B 不一定要相等；這裡看差多少、跨次是否穩定。圖存在 data_1210/analysis/。
 """
 import glob
 import os
@@ -60,6 +61,134 @@ def mean_temp(path_or_df, j):
     return float(T.mean()) if T.size else float("nan")
 
 
+MAX_BRACKET_MIN = 40.0   # 前後兩次六軸相隔超過這個（例如中間隔午餐）就不內插
+
+
+def start_minutes(path):
+    """資料夾名稱結尾的 YYYYMMDD_HHMMSS → 當天第幾分鐘。"""
+    s = os.path.basename(os.path.dirname(path))[-6:]
+    return int(s[:2]) * 60 + int(s[2:4]) + int(s[4:]) / 60.0
+
+
+def mid_minutes(path, df=None):
+    """一次量測的時間中點（當天第幾分鐘）：資料夾開始時間 + 用到的樣本 timestamp 平均 − 檔案第一筆 timestamp。"""
+    import pandas as pd
+    t_all = pd.read_csv(path, usecols=["timestamp"])["timestamp"].to_numpy()
+    t_use = t_all if df is None else df["timestamp"].to_numpy()
+    return start_minutes(path) + (float(np.mean(t_use)) - float(t_all[0])) / 60.0
+
+
+def bracket(t, six_rows):
+    """six_rows = [(t, 值…)]，回傳 (前, 後) 或 (前, None)（沒有夾住或相隔太久）。"""
+    before = [r for r in six_rows if r[0] <= t]
+    after = [r for r in six_rows if r[0] > t]
+    b = before[-1] if before else None
+    a = after[0] if after else None
+    if b is not None and a is not None and a[0] - b[0] <= MAX_BRACKET_MIN:
+        return b, a
+    return b, None
+
+
+def interp(t, b, a, k):
+    """在 b、a 兩次六軸之間對時間線性內插第 k 個值；a 是 None 就用 b。"""
+    if a is None:
+        return b[k]
+    w = (t - b[0]) / (a[0] - b[0])
+    return b[k] + w * (a[k] - b[k])
+
+
+def compare_pick_six(picks):
+    """
+    4. 取放 vs 六軸 FULL：每軸只用兩者都有的速度範圍各自回歸 B、Tc；
+    每次取放用「前後兩次六軸」對時間線性內插到取放的時間中點再比（扣掉這段時間的溫度、時間漂移）。
+    沒被夾住的（例如取放後接午餐）只和前一次六軸比，標「未夾」，不列入平均。
+    """
+    sixes = csvs("SIX", "six_constvel_six_p130_full_*")
+    t_six = [mid_minutes(f) for f in sixes]
+    t_pick = [mid_minutes(p, df) for _, _, df, p in picks]
+    print(f"\n== 4. 取放 vs 六軸 FULL（六軸 {len(sixes)} 次、取放 FULL {len(picks)} 次；內插到同一時間）")
+    print("   時間中點：" + "、".join(f"六軸 {hhmm(f)} → {int(t // 60)}:{t % 60:04.1f}" for f, t in zip(sixes, t_six)))
+    print("   姿態不同、重力負載不同，Tc、B 不一定要相等；看差多少、跨次穩不穩定。")
+    table = {}
+    for j in range(6):
+        segs = [s for _, r, _, _ in picks if "segments" in r[j] for s in r[j]["segments"]]
+        vmin, vmax = min(abs(s["qd_mean"]) for s in segs), max(abs(s["qd_mean"]) for s in segs)
+        lv = [v for v in six.SPEED_LEVELS if vmin - 1e-3 <= v <= vmax + 1e-3]
+        lo, hi = min(lv) - 0.005, max(lv) + 0.005
+        six_rows = []
+        for f, t in zip(sixes, t_six):
+            w = six.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
+            six_rows.append((t, w["B"], w["sd_B"], w["Tc"], w["sd_Tc"], mean_temp(f, j), hhmm(f)))
+        print(f"\n   J{j}：速度 {', '.join(f'{v:g}' for v in lv)} rad/s")
+        print("      " + "  ".join(f"六軸 {r[6]} B {r[1]:6.2f}±{r[2]:.2f} Tc {r[3]:.3f} T {r[5]:.1f}" for r in six_rows))
+        rows = []
+        for (tag, r, df, p), t in zip(picks, t_pick):
+            a = fit_range(r[j].get("segments", []), lo, hi)
+            if a is None:
+                continue
+            b6, a6 = bracket(t, six_rows)
+            if b6 is None:
+                continue
+            ref = {k: interp(t, b6, a6, k) for k in (1, 3, 5)}
+            ok = a6 is not None
+            dB = 100 * (a["B"] / ref[1] - 1)
+            dTc = 100 * (a["Tc"] / ref[3] - 1)
+            rows.append(dict(tag=tag, t=t, B=a["B"], sd_B=a["sd_B"], Tc=a["Tc"], sd_Tc=a["sd_Tc"], T=mean_temp(df, j),
+                             B6=ref[1], Tc6=ref[3], T6=ref[5], dB=dB, dTc=dTc, bracketed=ok,
+                             by=f"{b6[6]}～{a6[6]}" if ok else f"{b6[6]}（未夾）"))
+            print(f"      取放 {tag}  B {a['B']:6.2f}±{a['sd_B']:.2f}  Tc {a['Tc']:.3f}  T {mean_temp(df, j):.1f}   "
+                  f"六軸內插（{rows[-1]['by']}）B {ref[1]:6.2f}  Tc {ref[3]:.3f}  T {ref[5]:.1f}   "
+                  f"差 B {dB:+5.1f}%  Tc {dTc:+5.1f}%")
+        good = [x for x in rows if x["bracketed"]]
+        if good:
+            print(f"      有夾住的 {len(good)} 次平均：B {np.mean([x['dB'] for x in good]):+.1f}%"
+                  f"（{min(x['dB'] for x in good):+.1f}～{max(x['dB'] for x in good):+.1f}）  "
+                  f"Tc {np.mean([x['dTc'] for x in good]):+.1f}%"
+                  f"（{min(x['dTc'] for x in good):+.1f}～{max(x['dTc'] for x in good):+.1f}）")
+        table[j] = dict(six=six_rows, pick=rows)
+    plot_pick_six(table)
+    return table
+
+
+def plot_pick_six(table):
+    """六軸 × (Tc, B) 對時間：六軸定速一條線、取放點；圖存在 data_1210/analysis/ 下的時間戳資料夾。"""
+    from datetime import datetime
+    sys.path.insert(0, os.path.join(ROOT, "analysis", "health"))
+    import health_index as hx
+    plt = hx._setup_mpl()
+    c_six, c_pick = hx.COL["series"], "#e8711a"
+    fig, axes = plt.subplots(6, 2, figsize=(13, 17), sharex=True)
+    for j in range(6):
+        s = table[j]["six"]
+        p = table[j]["pick"]
+        for col, (k, sd, name) in enumerate(((3, 4, "Tc [Nm]"), (1, 2, "B [Nm·s/rad]"))):
+            ax = axes[j, col]
+            t6 = np.array([r[0] for r in s]) / 60.0
+            y6 = np.array([r[k] for r in s]); e6 = np.array([r[sd] for r in s])
+            cut = np.flatnonzero(np.diff(t6) * 60.0 > MAX_BRACKET_MIN) + 1   # 午餐這種長間隔不連線（也不內插）
+            for n, idx in enumerate(np.split(np.arange(len(t6)), cut)):
+                ax.errorbar(t6[idx], y6[idx], yerr=e6[idx], color=c_six, marker="o", ms=6, lw=2, capsize=3,
+                            label="六軸定速（SIX）" if n == 0 else None)
+            key, ksd = ("Tc", "sd_Tc") if k == 3 else ("B", "sd_B")
+            tp = np.array([x["t"] for x in p]) / 60.0
+            ax.errorbar(tp, [x[key] for x in p], yerr=[x[ksd] for x in p], color=c_pick, marker="s", ms=7, lw=0,
+                        elinewidth=1.5, capsize=3, label="取放（搬運段）")
+            ax.set_ylabel(f"J{j} {name}")
+            ax.grid(True, color=hx.COL["grid"], lw=0.8)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+    axes[0, 0].set_title("Tc"); axes[0, 1].set_title("B")
+    axes[0, 1].legend(loc="best", frameon=False)
+    for ax in axes[-1]:
+        ax.set_xlabel("時間 [h]")
+    fig.suptitle("12/10 取放 vs 六軸定速（同一速度範圍）", fontsize=14)
+    fig.tight_layout(rect=(0, 0, 1, 0.98))
+    out = os.path.join(D, "analysis", f"pick_vs_six_{datetime.now():%Y%m%d_%H%M%S}")
+    os.makedirs(out, exist_ok=True)
+    fig.savefig(os.path.join(out, "pick_vs_six_1210.png"), dpi=130)
+    print(f"\n   圖：{os.path.join(out, 'pick_vs_six_1210.png')}")
+
+
 if __name__ == "__main__":
     picks_all = csvs("PICK", "pick_place_p130_*")
     print("== 1. 動作檢查（剪掉開頭移到 A 上方那段）")
@@ -86,7 +215,7 @@ if __name__ == "__main__":
     for p in fulls:
         df, _ = trim_approach(pp.load_csv(p), poses)
         r = pp.analyze_transfer(df, W)
-        picks.append((hhmm(p), r, df))
+        picks.append((hhmm(p), r, df, p))
         print(f"-- 取放 FULL {hhmm(p)}")
         print("   軸       B      ±      Tc      ±      H̄    段數    速度範圍 [rad/s]   T [°C]")
         for j in range(6):
@@ -96,30 +225,4 @@ if __name__ == "__main__":
             print(f"   J{j} {a['B']:7.3f} {a['sd_B']:6.3f} {a['Tc']:7.3f} {a['sd_Tc']:6.3f} {a['H']:+8.3f}  "
                   f"{a['n_pos']}/{a['n_neg']}   {a['v_range'][0]:.3f}～{a['v_range'][1]:.3f}   {mean_temp(df, j):5.1f}")
 
-    sixes = csvs("SIX", "six_constvel_six_p130_full_*")
-    print(f"\n== 4. 取放 vs 六軸 FULL（只用兩者都有的速度；六軸 {len(sixes)} 次、取放 FULL {len(picks)} 次）")
-    print("   姿態不同、重力負載不同：先看差多少，跨次穩不穩定。")
-    for j in range(6):
-        segs = [s for _, r, _ in picks if "segments" in r[j] for s in r[j]["segments"]]
-        if not segs:
-            print(f"   J{j}：取放沒有定速段"); continue
-        vmin, vmax = min(abs(s["qd_mean"]) for s in segs), max(abs(s["qd_mean"]) for s in segs)
-        lv = [v for v in six.SPEED_LEVELS if vmin - 1e-3 <= v <= vmax + 1e-3]
-        lo, hi = min(lv) - 0.005, max(lv) + 0.005
-        print(f"\n   J{j}：六軸速度檔 {', '.join(f'{v:g}' for v in lv)}；取放取 {lo:.3f}～{hi:.3f} rad/s 的定速段")
-        rows = []
-        for f in sixes:
-            w = six.analyze_constvel(f, center_deg=SIXQ, speeds=lv)[j]
-            rows.append((f"六軸 {hhmm(f)}", w["B"], w["sd_B"], w["Tc"], w["sd_Tc"], mean_temp(f, j)))
-        for t, r, df in picks:
-            a = fit_range(r[j].get("segments", []), lo, hi)
-            if a:
-                rows.append((f"取放 {t}", a["B"], a["sd_B"], a["Tc"], a["sd_Tc"], mean_temp(df, j)))
-        for tag, b, sb, tc, stc, T in rows:
-            print(f"      {tag}   B {b:7.3f} ± {sb:5.3f}   Tc {tc:6.3f} ± {stc:5.3f}   T {T:5.1f}")
-        s_rows = [r for r in rows if r[0].startswith("六軸")]
-        p_rows = [r for r in rows if r[0].startswith("取放")]
-        if s_rows and p_rows:
-            dB = 100 * (np.mean([r[1] for r in p_rows]) / np.mean([r[1] for r in s_rows]) - 1)
-            dT = 100 * (np.mean([r[3] for r in p_rows]) / np.mean([r[3] for r in s_rows]) - 1)
-            print(f"      取放 / 六軸 − 1：B {dB:+.1f}%   Tc {dT:+.1f}%")
+    compare_pick_six(picks)
