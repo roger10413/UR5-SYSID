@@ -153,37 +153,66 @@ def compare_pick_six(picks):
     return table
 
 
+def run_order(table):
+    """
+    所有量測（六軸、取放）依時間排成等間距的位置：x = 第幾次量測，不是實際時間（午餐那種長間隔不會拉開）。
+    回傳 [(t_min, 種類, "HH:MM")…]，種類是 "six" 或 "pick"。
+    """
+    runs = {(r[0], "six", r[6]) for r in table[0]["six"]}
+    runs |= {(x["t"], "pick", x["tag"]) for j in table for x in table[j]["pick"]}
+    return [(t, kind, f"{tag[:2]}:{tag[2:]}") for t, kind, tag in sorted(runs)]
+
+
 def plot_pick_six(table):
-    """六軸 × (Tc, B) 對時間：六軸定速一條線、取放點；圖存在 data_1210/analysis/ 下的時間戳資料夾。"""
+    """
+    六軸 × (Tc, B)：x 軸是量測順序（等間距、刻度寫開始時間），六軸定速一條線、取放點；
+    中間間隔超過 MAX_BRACKET_MIN（午餐）的地方畫虛線、不連線。圖存在 data_1210/analysis/ 下的時間戳資料夾。
+    """
     from datetime import datetime
     sys.path.insert(0, os.path.join(ROOT, "analysis", "health"))
     import health_index as hx
     plt = hx._setup_mpl()
     c_six, c_pick = hx.COL["series"], "#e8711a"
+    order = run_order(table)
+    pos = {(kind, round(t, 6)): i for i, (t, kind, _) in enumerate(order)}
+    xs = lambda kind, ts: np.array([pos[(kind, round(t, 6))] for t in ts])
+    t_all = np.array([o[0] for o in order])
+    gaps = np.flatnonzero(np.diff(t_all) > MAX_BRACKET_MIN)            # 午餐：在兩個位置中間畫分隔線
     fig, axes = plt.subplots(6, 2, figsize=(13, 17), sharex=True)
     for j in range(6):
         s = table[j]["six"]
         p = table[j]["pick"]
         for col, (k, sd, name) in enumerate(((3, 4, "Tc [Nm]"), (1, 2, "B [Nm·s/rad]"))):
             ax = axes[j, col]
-            t6 = np.array([r[0] for r in s]) / 60.0
+            t6 = np.array([r[0] for r in s])
+            x6 = xs("six", t6)
             y6 = np.array([r[k] for r in s]); e6 = np.array([r[sd] for r in s])
-            cut = np.flatnonzero(np.diff(t6) * 60.0 > MAX_BRACKET_MIN) + 1   # 午餐這種長間隔不連線（也不內插）
+            cut = np.flatnonzero(np.diff(t6) > MAX_BRACKET_MIN) + 1         # 午餐這種長間隔不連線（也不內插）
             for n, idx in enumerate(np.split(np.arange(len(t6)), cut)):
-                ax.errorbar(t6[idx], y6[idx], yerr=e6[idx], color=c_six, marker="o", ms=6, lw=2, capsize=3,
+                ax.errorbar(x6[idx], y6[idx], yerr=e6[idx], color=c_six, marker="o", ms=6, lw=2, capsize=3,
                             label="六軸定速（SIX）" if n == 0 else None)
             key, ksd = ("Tc", "sd_Tc") if k == 3 else ("B", "sd_B")
-            tp = np.array([x["t"] for x in p]) / 60.0
-            ax.errorbar(tp, [x[key] for x in p], yerr=[x[ksd] for x in p], color=c_pick, marker="s", ms=7, lw=0,
+            xp = xs("pick", [x["t"] for x in p])
+            ax.errorbar(xp, [x[key] for x in p], yerr=[x[ksd] for x in p], color=c_pick, marker="s", ms=7, lw=0,
                         elinewidth=1.5, capsize=3, label="取放（搬運段）")
+            for g in gaps:
+                ax.axvline(g + 0.5, color=hx.COL["grid"], lw=1.5, ls="--")
             ax.set_ylabel(f"J{j} {name}")
-            ax.grid(True, color=hx.COL["grid"], lw=0.8)
+            ax.grid(True, axis="y", color=hx.COL["grid"], lw=0.8)
             for side in ("top", "right"):
                 ax.spines[side].set_visible(False)
     axes[0, 0].set_title("Tc"); axes[0, 1].set_title("B")
     axes[0, 1].legend(loc="best", frameon=False)
+    for g in gaps:
+        for ax in axes[0]:
+            ax.text(g + 0.5, 1.0, "午休", transform=ax.get_xaxis_transform(), ha="center", va="bottom",
+                    color=hx.COL.get("text2", "#666666"), fontsize=10)
+    labels = [f"{hm}\n{'六軸' if kind == 'six' else '取放'}" for _, kind, hm in order]
     for ax in axes[-1]:
-        ax.set_xlabel("時間 [h]")
+        ax.set_xticks(range(len(order)))
+        ax.set_xticklabels(labels)
+        ax.set_xlim(-0.5, len(order) - 0.5)
+        ax.set_xlabel("量測（依時間順序，刻度為開始時間）")
     fig.suptitle("12/10 取放 vs 六軸定速（同一速度範圍）", fontsize=14)
     fig.tight_layout(rect=(0, 0, 1, 0.98))
     out = os.path.join(D, "analysis", f"pick_vs_six_{datetime.now():%Y%m%d_%H%M%S}")
