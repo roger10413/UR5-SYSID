@@ -8,7 +8,8 @@
    FULL 時間與速度上限；工具斜角上限（超過或未設定都中止）。
 3. URScript：只含 ASCII、movej/movel 數量。
 4. 名目剛體模型 = 模擬用的 Newton-Euler 扣掉轉子。
-5. 模擬取放（剛體 + 已知摩擦）：搬運段定速分析算回 B、Tc；全週期回歸算回 B、Tc、轉子。
+5. 模擬取放（剛體 + 已知摩擦）：搬運段定速分析算回 B、Tc；各速度檔的摩擦力矩 τ_f（friction_levels）等於 B·|qd| + Tc，
+   配對依時間、只有單一方向的檔不列；文字結果 B 只列 J0；全週期回歸算回 B、Tc、轉子。
 """
 import math
 import os
@@ -227,12 +228,53 @@ class SimPickPlace(unittest.TestCase):
         self.assertEqual(cut, 0)
         self.assertIs(D2, self.D)
 
-    def test_summary(self):
-        lines = ppf.summary_lines(ppf.analyze_transfer(self.D, self.W), {}, self.W)
+    def test_friction_levels_recover_friction(self):
+        """各速度檔 τ_f = (τ₊ − τ₋)/2：重力、離心力相減抵銷，等於模擬的 B·|qd| + Tc（不經過回歸）。"""
+        r = ppf.analyze_transfer(self.D, self.W)
         for j in range(6):
-            row = [l for l in lines if l.startswith(f"J{j}")]
+            lv = r[j]["levels"]
+            self.assertEqual(len(lv), 3, f"J{j}")
+            self.assertEqual([x["speed"] for x in lv], sorted(x["speed"] for x in lv))
+            for x in lv:
+                want = sim.B_TRUE[j] * x["speed"] + sim.TC_TRUE[j]
+                self.assertAlmostEqual(x["tauf"] / want, 1.0, delta=0.01, msg=f"J{j} {x['v']:.3f}")
+                self.assertEqual(x["n"], 1)
+                self.assertTrue(math.isnan(x["se"]))                      # 只有 1 對：沒有標準誤
+
+    def test_friction_levels_pairing(self):
+        """同一檔依時間配對；目標速度相對差 < 1% 算同一檔；只有一個方向的檔不列。"""
+        seg = lambda v, tau, t0: dict(v=v, d=1 if v > 0 else -1, qd_mean=v, tau_mean=tau, n=50, t0=t0)
+        segs = [seg(0.10, 5.0, 0.0), seg(-0.10, -3.0, 1.0),               # τ_f = 4.0（重力 +1.0 抵銷）
+                seg(0.1005, 5.4, 10.0), seg(-0.1005, -2.6, 11.0),          # τ_f = 4.0（重力 +1.4）
+                seg(0.20, 6.0, 2.0)]                                       # 只有正轉：不列
+        lv = ppf.friction_levels(segs)
+        self.assertEqual(len(lv), 1)
+        self.assertAlmostEqual(lv[0]["tauf"], 4.0)
+        self.assertEqual(lv[0]["n"], 2)
+        self.assertAlmostEqual(lv[0]["se"], 0.0)
+        self.assertAlmostEqual(lv[0]["speed"], 0.10025)
+        self.assertEqual(ppf.friction_levels([]), [])
+        swapped = [seg(0.10, 5.0, 10.0), seg(-0.10, -3.0, 1.0), seg(0.10, 7.0, 0.0), seg(-0.10, -5.0, 11.0)]
+        self.assertAlmostEqual(ppf.friction_levels(swapped)[0]["se"], 0.0)  # 依時間配對：(7+3)/2、(5+5)/2
+
+    def test_summary(self):
+        """表格六軸都列 Tc、B 只列 J0（其他軸「—」，放在參考一行）；下面每軸一行各速度的 τ_f。"""
+        self.assertEqual(ppf.B_JOINTS, (0,))
+        lines = ppf.summary_lines(ppf.analyze_transfer(self.D, self.W), {}, self.W)
+        cut = lines.index("")
+        table, rest = lines[:cut], lines[cut + 1:]
+        for j in range(6):
+            row = [l for l in table if l.startswith(f"J{j}")]
             self.assertEqual(len(row), 1)
             self.assertNotIn("沒有定速窗口", row[0])
+            self.assertEqual("—" in row[0], j != 0)
+            lv = [l for l in rest if l.startswith(f"J{j}")]
+            self.assertEqual(len(lv), 1)
+            self.assertEqual(lv[0].count(":"), 3)                           # 三個速度檔
+        ref = [l for l in table if l.startswith("B 只列 J0")]
+        self.assertEqual(len(ref), 1)
+        self.assertIn("J5 ", ref[0])
+        self.assertIn("摩擦力矩 τ_f", rest[0])
 
 
 if __name__ == "__main__":

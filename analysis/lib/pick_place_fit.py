@@ -6,7 +6,8 @@
 新資料讀上機時存的 plan.json，舊資料由 analysis/analyze_run.py 用上機程式的規劃函式重算並核對 program.script。
 
 ★ 這個資料夾（analysis/lib/）只放離線分析：不連線、不送指令。上機程式（robot/）只在跑的當下需要時 import：
-  - ur5_six_axis_warmup.py：每批的定速回歸（constvel_fit.analyze_constvel）與 B30 換算（warmup_fit.compensate）
+  - ur5_six_axis_warmup.py：每批的定速回歸（constvel_fit.analyze_constvel）、B30 換算（warmup_fit.compensate）、
+    暖機完成判定（warmup_fit.temperature_settled、temp_rates）與 B30 變化紀錄（warmup_fit.b30_spread）
   - ur5_pick_place_ident.py：跑完的動作檢查（pick_place_fit.trim_approach、run_check）
   改這幾個函式會改到上機時的判斷：要跑 tests/，3080 也要 git pull。其他函式只有分析端用。
   本資料夾不得 import robot/ 的程式；和上機程式重複的常數由 tests/test_analysis_lib.py 逐一比對。
@@ -22,6 +23,40 @@ from constvel_fit import K_AXIS
 
 V_MIN_PLATEAU = 0.003         # 定速段最低速度 [rad/s]（比這低的軸、段不用）   # = ur5_pick_place_ident.V_MIN_PLATEAU（窗口規劃也用）
 FULL_CYCLE_VMIN = 0.01        # 全週期回歸只用 |qd| 大於此值的樣本 [rad/s]
+
+# 取放的指標（12/14 起）：各速度的摩擦力矩 τ_f（friction_levels，直接量、不回歸）與 Tc；B 只有 J0 當指標。
+# J1～J5 跟著 J0 一起動（J1、J3、J4 速度為 J0 的約 0.32 倍，J2 約 0.4 倍，J5 約 0.6 倍；J0 受混疊限制最快 0.30），
+# B·Δv 在總力矩中佔比小，斜率 B 會把力矩的小差異放大 3～8 倍；六軸定速自己在低速段算的 B 各次之間也差 6～10%（J1、J5）。
+# 12/10 同一個速度直接比 τ_f，取放和六軸差值穩定得多，B 卻在部分軸差到 30～41%（如 J4）。
+B_JOINTS = (0,)
+
+
+def friction_levels(segs, rel_tol=0.01):
+    """
+    各速度檔的摩擦力矩（直接量、不回歸）：目標速度 |v| 相對差 < rel_tol 的定速段算同一檔，
+    依時間先後第 k 個正轉段配第 k 個反轉段，τ_f = (τ₊ − τ₋)/2。
+    兩個方向在窗口內走的是同一條關節空間直線，窗口平均的重力保持力矩相同，相減就抵銷（同 analyze_transfer 的 H̄）。
+    回傳 [dict(v=目標速度, speed=配對段 |實際速度| 平均, tauf, se, n=配對數)]，依速度排序；只有單一方向的檔不列。
+    se = 配對間標準差 ÷ √配對數（只有 1 對 → NaN）。
+    """
+    groups = []
+    for s in sorted(segs, key=lambda s: abs(s["v"])):
+        if groups and abs(abs(s["v"]) - groups[-1][0]) <= rel_tol * groups[-1][0]:
+            groups[-1][1].append(s)
+        else:
+            groups.append([abs(s["v"]), [s]])
+    out = []
+    for _, g in groups:
+        sp = sorted((s for s in g if s["d"] > 0), key=lambda s: s["t0"])
+        sn = sorted((s for s in g if s["d"] < 0), key=lambda s: s["t0"])
+        m = min(len(sp), len(sn))
+        if m == 0:
+            continue
+        tf = np.array([0.5 * (a["tau_mean"] - b["tau_mean"]) for a, b in zip(sp[:m], sn[:m])])
+        out.append(dict(v=float(np.mean([abs(s["v"]) for s in sp[:m] + sn[:m]])),
+                        speed=float(np.mean([abs(s["qd_mean"]) for s in sp[:m] + sn[:m]])),
+                        tauf=float(tf.mean()), se=float(tf.std(ddof=1) / math.sqrt(m)) if m > 1 else float("nan"), n=m))
+    return out
 
 
 def load_csv(csv_path):
@@ -74,7 +109,9 @@ def analyze_transfer(csv_path_or_df, windows, joints=range(6), min_segs=3):
     """
     搬運段定速分析：每軸正反方向各自回歸 tau = B·qd + C·方向，再合併
       B = (B₊ + B₋)/2，Tc = (C₊ + C₋)/2，H̄ = (C₊ − C₋)/2（窗口平均重力保持力矩）。
-    回傳 {j: dict(B, sd_B, Tc, sd_Tc, H, B_pos, B_neg, n_pos, n_neg, v_range, rms)} 或 {j: dict(skip=原因)}。
+    另外列各速度檔的摩擦力矩 levels（friction_levels，不回歸）：12/14 起取放的健康指標用這個與 Tc（B 只有 J0）。
+    回傳 {j: dict(B, sd_B, Tc, sd_Tc, H, B_pos, B_neg, n_pos, n_neg, v_range, rms, segments, levels)}
+    或 {j: dict(skip=原因, …)}（定速段不足時仍附 levels）。
     """
     D = load_csv(csv_path_or_df) if isinstance(csv_path_or_df, str) else csv_path_or_df
     out = {}
@@ -84,14 +121,15 @@ def analyze_transfer(csv_path_or_df, windows, joints=range(6), min_segs=3):
         segs = plateau_segments(D, j, windows[j])
         sp, sn = [s for s in segs if s["d"] > 0], [s for s in segs if s["d"] < 0]
         if len(sp) < min_segs or len(sn) < min_segs:
-            out[j] = dict(skip=f"定速段不足（正 {len(sp)}、反 {len(sn)}，各需 ≥ {min_segs}）", n_pos=len(sp), n_neg=len(sn))
+            out[j] = dict(skip=f"定速段不足（正 {len(sp)}、反 {len(sn)}，各需 ≥ {min_segs}）", n_pos=len(sp), n_neg=len(sn),
+                          levels=friction_levels(segs))
             continue
         bp, cp, sbp, scp, rp = _fit_direction(sp, +1)
         bn, cn, sbn, scn, rn = _fit_direction(sn, -1)
         vs = [abs(s["qd_mean"]) for s in segs]
         out[j] = dict(B=0.5 * (bp + bn), sd_B=0.5 * math.hypot(sbp, sbn), Tc=0.5 * (cp + cn), sd_Tc=0.5 * math.hypot(scp, scn),
                       H=0.5 * (cp - cn), B_pos=bp, B_neg=bn, n_pos=len(sp), n_neg=len(sn), v_range=(min(vs), max(vs)),
-                      rms=0.5 * (rp + rn), segments=segs)
+                      rms=0.5 * (rp + rn), segments=segs, levels=friction_levels(segs))
     return out
 
 
@@ -191,9 +229,18 @@ def analyze_full_cycle(csv_path_or_df, payload_kg, joints=range(6), v_min=FULL_C
     return out
 
 
-def summary_lines(res_t, res_f, windows):
+def _pm(x, se, nd=3):
+    return f"{x:.{nd}f}" + (f"±{se:.{nd}f}" if math.isfinite(se) else "")
+
+
+def summary_lines(res_t, res_f, windows, b_joints=B_JOINTS):
+    """
+    取放的文字結果：搬運段 Tc（六軸都列）、B（只列 b_joints，其他軸放在「參考」一行），
+    再列各速度檔的摩擦力矩 τ_f（健康指標用這個和 Tc，和取放自己的基準比）。
+    """
     lines = ["搬運段定速分析（主要結果；± 為以段為點的回歸標準差）",
-             f"{'軸':>3}{'窗口 [deg]':>20}{'B':>9}{'±':>7}{'Tc':>8}{'±':>7}{'H̄':>8}{'段數(正/反)':>12}{'速度範圍 [rad/s]':>18}"]
+             f"{'軸':>3}{'窗口 [deg]':>20}{'Tc':>8}{'±':>7}{'H̄':>8}{'B':>9}{'±':>7}{'段數(正/反)':>12}{'速度範圍 [rad/s]':>18}"]
+    ref_b = []
     for j in range(6):
         r = res_t.get(j, {})
         w = windows[j]
@@ -201,8 +248,21 @@ def summary_lines(res_t, res_f, windows):
         if "B" not in r:
             lines.append(f"J{j} {ws:>19}  {r.get('skip', '未分析')}")
             continue
-        lines.append(f"J{j} {ws:>19}{r['B']:9.3f}{r['sd_B']:7.3f}{r['Tc']:8.3f}{r['sd_Tc']:7.3f}{r['H']:+8.3f}"
+        b, sb = (f"{r['B']:9.3f}", f"{r['sd_B']:7.3f}") if j in b_joints else (f"{'—':>9}", f"{'—':>7}")
+        if j not in b_joints:
+            ref_b.append(f"J{j} {r['B']:.2f}±{r['sd_B']:.2f}")
+        lines.append(f"J{j} {ws:>19}{r['Tc']:8.3f}{r['sd_Tc']:7.3f}{r['H']:+8.3f}{b}{sb}"
                      f"{r['n_pos']:>7}/{r['n_neg']:<4}{r['v_range'][0]:>10.3f}～{r['v_range'][1]:.3f}")
+    if ref_b:
+        lines.append("B 只列 " + "、".join(f"J{j}" for j in b_joints) + "：其他軸跟著 J0 動，B·Δv 佔比小或速度範圍較窄，"
+                     "斜率 B 會把力矩的小差異放大 3～8 倍，只當參考：" + "、".join(ref_b))
+    lv_lines = []
+    for j in range(6):
+        lv = res_t.get(j, {}).get("levels") or []
+        if lv:
+            lv_lines.append(f"J{j}  " + "  ".join(f"{x['speed']:.3f}: {_pm(x['tauf'], x['se'])}" for x in lv))
+    if lv_lines:
+        lines += ["", "各速度的摩擦力矩 τ_f = (τ₊ − τ₋)/2 [N·m]（直接量、不回歸；格式「實際速度 [rad/s]: τ_f ± 標準誤」）"] + lv_lines
     if res_f:
         lines += ["", "全週期回歸（參考；扣名目剛體模型，tau = J_r·qdd + B·qd + Tc·sign(qd) + 重力修正）",
                   f"{'軸':>3}{'J_r':>9}{'±':>7}{'B':>9}{'±':>7}{'Tc':>8}{'±':>7}{'樣本':>8}{'rms':>8}"]
