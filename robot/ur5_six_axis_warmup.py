@@ -1,47 +1,40 @@
 """
-UR5 六軸暖機（以「換算到 30 °C 的 B」穩定當停止條件）—— 暖機完成後接著跑 ur5_six_axis_ident.py
+UR5 六軸暖機（12/14 起：關節溫度不再上升才算完成）—— 暖機完成後接著跑 ur5_six_axis_ident.py
 ================================================================
 
-★★★ 11/30 起改版：不再等原始 B 收斂 ★★★
-11/30 舊版判定 5 批（11.7 分鐘）完成，但之後一小時 J0 的 B 又降 6%，溫度也一直升（約 3.4 °C/h）；
-指數擬合 J0 τ ≈ 34 分鐘，要約 90 分鐘才進 1% 以內 —— 等原始 B 不變不可行。
-B 的漂移幾乎都跟著關節溫度走（J0 −3.3、J1 −4.3、J2 −4.1 %/°C）；換算到 30 °C 後 J0 一小時只差 1.2%，
-11/26（沒參與擬合）原始差 19% → 換算後 4%。所以現在：
-  - 每批算 B30 = B / (1 + k·(T − 30))，停止條件看 B30（最近 3 批，J0 < 3%、J1/J2 < max(5%, 2·sd/B)，放寬後上限 10%，
-    至少 4 批）。判定軸 B30 算不出來（溫度缺值）或那一批定速段數不足（中途停止）一律當成未完成；
-    溫度讀不到則直接停止（見「使用前必讀」2）。
-  - 量測結果一律附溫度與 B30；比較不同動作仍以「前後夾」為主，B30 是第二道檢查。
-  - 當天暖機資料擬合 k、和 B_TEMP_COEF 比，改在本機跑（analysis/analyze_run.py；12/10 起不在這支）。
-  每批的定速回歸與 B30 換算在 analysis/lib/（constvel_fit.analyze_constvel、warmup_fit.compensate），這支 import 使用。
-  分析與重播：analysis/1130/warmup_drift_1130.py；Notion「暖機重新規劃：用溫度換算取代等 B 收斂」。
-以下「想法」「結束條件」是 11/26 版的背景，門檻已被上面取代。
+暖機動作就是一小段六軸定速鑑別（和 ur5_six_axis_ident.py 的 CONSTVEL 同一個姿態、同一條路徑、同一個窗口）：
+  每一批 = BLOCK_SPEEDS（0.05～0.20 rad/s 先升後降）× 去程、回程，約 2.3 分鐘。每批跑完、手臂停下後，
+  算六軸的 B、Tc、B30 與平均溫度，再決定要不要送下一批。
 
-★★★ 想法（11/26 版）★★★
-
-11/26 六軸定速 4 輪：冷機第 1 輪的 B 比熱機高 8～19%，Tc 只差約 2%；而且 J1 溫度還在升時 B 已經不動，
-所以「暖機完成」不能只看關節溫度，要看 B 本身有沒有停止變化。
-
-這支程式的暖機動作就是一小段六軸定速鑑別（和 ur5_six_axis_ident.py 的 CONSTVEL 同一個姿態、同一條路徑、同一個窗口）：
-  每一批 = BLOCK_SPEEDS（0.05～0.20 rad/s 先升後降）× 去程、回程，約 2 分鐘。
-每批跑完、手臂停下後，用和鑑別程式相同的分析（analyze_constvel，正反合併）算出六軸的 B、Tc，
-再決定要不要送下一批。暖機過程本身就是一條「B 隨時間、溫度變化」的紀錄（論文 4.2 溫度一節可用）。
-
-結束條件（暖機完成）：
-  1. 已暖機至少 MIN_MINUTES 分鐘，且
-  2. 最近 N_STABLE_BLOCKS 批，CONVERGE_JOINTS（J0～J2）每一軸 B 的（最大 − 最小）／平均 < B_STABLE_FRAC
-  未達成但累計超過 MAX_MINUTES 也結束（註明「未達穩定」）。結束時回到姿態 SIX，直接接著跑鑑別程式。
-  手腕三軸（J3～J5）的 B 照樣每批算、印出、存檔，但不當停止條件。
-
-門檻與判定軸的來源：11/26 四輪資料只取 0.05～0.20 的段落離線重算（analysis/1126/six_warmup_offline_1126.py）：
-  - 冷機 → 熱機，暖機批的 B 降 16～21%（J0～J2）、11～31%（J3～J5）。
-  - 熱機後三批之間的差異：J1 3.0%、J2 1.0%（J0 6.7%，但那是還在單調下降 27.4 → 25.9 → 25.6，不是雜訊）；
-    手腕 J3 8%、J4 5%、J5 12%，半批之間 J5 甚至差到 25% —— 手腕 B 小、Tc 占大部分，2 分鐘一批估不準斜率，
-    拿來當停止條件會一直判定未收斂。手腕在冷機第 1 輪後也已穩定（整輪 B 的變異 1.6～5%），和大軸同時變熱。
-  - 暖機批只用 0.05～0.20，B 比鑑別程式（0.005～0.20 九檔）低 2～10%（大軸）、15～28%（手腕）（低速段斜率較大），
-    所以暖機批的 B 只拿來和前後批比，不和鑑別結果比。
+★★★ 12/14 起（第三版）：停止條件改看溫度 ★★★
+11/26 版看原始 B、11/30 版看換算到 30 °C 的 B30（最近 3 批差多少），兩版都太早停：
+  - 每批 B 的雜訊（1～2%）比每批的漂移（0.5～1%）大，3 批（7 分鐘）看不出 B 還在漂；
+  - B30 用固定的溫度係數 k，但暖機中每場的 k 都不一樣（J0：11/30 −3.3、12/10 下午 −1.2 %/°C），換算拉不平；
+  - 用要量的東西來判斷可不可以開始量，本身是循環的。
+  12/10 下午冷機開始，第 4 批（9 分鐘）就判定完成：J0 28.0 °C，熱平衡約 30.6 °C；溫度時間常數 J0～J2 約 22～26 分鐘，
+  要 30～37 分鐘才進 1 °C 以內（手腕 55～73 分鐘）。上午看起來成功，只是因為開機後已經放了約一小時。
+  到同一個熱狀態時 B 重現得很好：12/10 15:20 溫度和上午只差 0.2～0.4 °C，J0 的 B 26.29 vs 26.31。
+  （11/26 曾看到 J1 溫度還在升、B 已不動，所以當時改看 B；之後 11/30、12/10 的資料顯示 B 的漂移跟著溫度走。
+   等溫度平衡是保守的做法：溫度平衡時 B 也穩了，最多只是多等一點時間。）
+所以現在：
+  - 每批結束後算判定軸（J0～J2）最近 N_RATE_BLOCKS 批平均溫度的溫升速率；|速率| 都 < TEMP_RATE_MAX
+    （0.3 °C/10 分，時間常數約 25 分時約離平衡 0.75 °C）才算暖機完成。
+  - 至少 MIN_BLOCKS（6）批，約 14 分鐘：熱機開始時溫升先慢後快（感測器跟著馬達、減速機慢慢熱起來），
+    12/10 上午第 3 批三軸速率都 < 0.3（0.24、0.05、0.28），第 4 批 J0、J2 才升到 0.44、0.49；太早判定會停在還沒開始升溫的時候。
+  - 最長 MAX_MINUTES（90 分）到了就停，結果標「達最長時間」（健康指標仍把之後的定速當成熱機）。
+  - 預估：先開機（放開剎車）約一小時再開始，大約 15～20 分鐘；冷機開始大約 45～60 分鐘
+    （12/10 下午擬合曲線依整批平均重播約 49 分鐘；當天連續時間線重播 56 分鐘，含暖機後的六軸 FULL 與取放段，見 analysis/1210/warmup_thermal_1210.py）。
+  - B、B30（換算到 30 °C）照算、照存，只記錄、不判定。手腕（J3～J5）溫度只記錄（Tc、τ02 的溫度係數小）。
+  - 暖機動作只用 0.05～0.20，發熱和六軸 FULL（含 0.005～0.03 低速段）不完全一樣：暖機完成後接著跑 FULL，
+    溫度可能還會小幅變化，FULL 的溫度照樣記錄。
+  每批的定速回歸、B30 換算與暖機完成判定在 analysis/lib/（constvel_fit.analyze_constvel、warmup_fit.compensate、
+  warmup_fit.temperature_settled），這支 import 使用。當天溫度係數擬合等分析在本機跑（analysis/analyze_run.py）；
+  溫度時間線與重播：analysis/1210/warmup_thermal_1210.py。
+  暖機批的 B 只用 0.05～0.20，比鑑別程式（0.005～0.20 九檔）低 2～10%（大軸）、15～28%（手腕），只和前後批比。
 
 ★★★ 使用前必讀 ★★★
-1. 【新程式，尚未上機】先用 TEST_STAGE = "QUICK"（只跑 1 批、不判定），確認動作、記錄與每批分析正常。
+1. 【12/14 改版，尚未上機】先用 TEST_STAGE = "QUICK"（只跑 1 批、不判定），確認動作、記錄與每批分析正常
+   （溫升速率要 3 批才算得出來，QUICK 只有 1 批，速率欄顯示「—」是正常的），再跑 FULL。
    動作和 ur5_six_axis_ident.py CONSTVEL 完全相同（同一個 plan_constvel、build_urscript、安全檢查），只是速度檔不同。
 2. 【溫度上限 TEMP_ABORT_C、TEMP_MIN_VALID_C 未設定一律中止】任一批結束時任一軸溫度 ≥ 上限就停止、回姿態。
    任一軸該批有任何一筆溫度讀不到、或低於 TEMP_MIN_VALID_C（10 °C，防止控制器讀不到時回傳 0），跑完該批也停止：
@@ -67,7 +60,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "analysis", "lib"))
 import ur5_six_axis_ident as six   # noqa: E402  規劃、安全檢查、URScript
 import constvel_fit as cf          # noqa: E402  每批的定速回歸（和六軸 FULL、健康指標同一個）
-from warmup_fit import B_TEMP_COEF, T_REF_C, compensate   # noqa: E402  B30 換算（定義只在 warmup_fit）
+# B30 換算、暖機完成判定、B30 變化紀錄（定義只在 warmup_fit）
+from warmup_fit import B_TEMP_COEF, T_REF_C, b30_spread, compensate, temperature_settled   # noqa: E402
 
 vm = six.vm
 rtde_receive = six.rtde_receive
@@ -78,23 +72,20 @@ rtde_receive = six.rtde_receive
 # ============================================================
 
 ROBOT_IP = "192.168.50.114"   # 執行前請再次確認（第二台 UR5 只改這裡）
-# QUICK：只跑 1 批，不判定收斂 —— 確認動作、記錄、每批分析
-# FULL ：一批接一批，直到六軸 B 收斂或達 MAX_MINUTES
+# QUICK：只跑 1 批，不判定 —— 確認動作、記錄、每批分析
+# FULL ：一批接一批，直到判定軸溫度穩定（暖機完成）或達 MAX_MINUTES
 TEST_STAGE = "QUICK"
 
 POSE = "SIX"
 BLOCK_SPEEDS = [0.05, 0.08, 0.12, 0.16, 0.20, 0.20, 0.16, 0.12, 0.08, 0.05]   # rad/s，先升後降：批內的漂移在平均中抵銷
 
-MIN_BLOCKS = 4                # 至少跑幾批（約 9 分鐘）：避開冷機暫態（11/30 第 1 批 J2 換算後仍偏高）
-MAX_MINUTES = 30.0
-N_STABLE_BLOCKS = 3
-CONVERGE_JOINTS = (0, 1, 2)   # 當停止條件的軸（手腕 B 每批估計雜訊 5～12%，只記錄）
-# 停止門檻：最近 N_STABLE_BLOCKS 批 B30 的（最大 − 最小）／平均 < max(B_STABLE_FRAC[j], NOISE_K × sd_B／B)
-B_STABLE_FRAC = (0.03, 0.05, 0.05, 0.05, 0.05, 0.05)   # J1、J2 每批雜訊較大（11/30 暖機批 sd 2～3%），3% 太嚴
-NOISE_K = 2.0
-LIMIT_CAP = 0.10              # 雜訊放寬後的門檻上限（11/30 實際門檻 3%、5～6%、5%，碰不到）
+MIN_BLOCKS = 6                # 至少跑幾批（約 14 分鐘）：熱機開始時溫升先慢後快，要過了這段才判定（見檔頭）
+MAX_MINUTES = 90.0            # 冷機開始預估 45～60 分鐘溫度才穩定；到了就停，結果標「達最長時間」
+N_RATE_BLOCKS = 3             # 溫升速率用最近幾批的平均溫度回歸（3 批約 7 分鐘）
+TEMP_RATE_MAX = 0.3           # [°C/10 分] 判定軸最近 N_RATE_BLOCKS 批的 |溫升速率| 都小於這個才算暖機完成；設 None 一律中止
+CONVERGE_JOINTS = (0, 1, 2)   # 判定軸（手腕 J3～J5 溫度只記錄：Tc、τ02 的溫度係數小，而且手腕要 55～73 分鐘才平衡）
 
-# 溫度換算：B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度。
+# B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度：照算、照存，只記錄、不判定。
 # T_REF_C、B_TEMP_COEF 與 compensate 在 analysis/lib/warmup_fit.py（健康指標用同一份），上面 import。
 
 TEMP_ABORT_C = 50.0           # 任一軸溫度上限 [°C]：11/26 熱機後最高約 40 °C，再留 10 °C；只會讓暖機提早停，偏保守。設 None 一律中止
@@ -104,7 +95,7 @@ OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
 
 # ============================================================
-# 每批分析與收斂判定（純函式，可離線測試）
+# 每批分析與暖機完成判定（純函式，可離線測試）
 # ============================================================
 
 def block_temperatures(csv_path, min_valid_c=TEMP_MIN_VALID_C):
@@ -140,52 +131,44 @@ def block_result(csv_path, speeds=BLOCK_SPEEDS, center_deg=None):
                 T=T, T_max=Tmax, T_invalid=T_bad, n_rows=n_rows)
 
 
-def stable_limits(history, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K, cap=LIMIT_CAP):
+def is_warm(history):
     """
-    每軸門檻 = max(frac_j, noise_k × 最近 n_stable 批 sd_B／B 的中位數)，但放寬後不超過 max(frac_j, cap)：
-    某幾批雜訊特別大時，門檻不能放寬到幾乎一定判定完成。沒有 sd_B 就只用 frac_j。
+    暖機完成判定（warmup_fit.temperature_settled，用這支的設定）。回傳 (是否完成, 說明, 六軸溫升速率 [°C/10 分])。
+    判定軸最近 N_RATE_BLOCKS 批每一批都完整（定速段數 = 2 × BLOCK_SPEEDS 的檔數；沒照計畫動的批不發熱，
+    溫度會變平）、溫度都讀得到，而且 |溫升速率| 都 < TEMP_RATE_MAX，至少 MIN_BLOCKS 批。缺資料一律未完成。
     """
-    lim = list(frac)
-    for j in range(6):
-        rel = [h["sd_B"][j] / abs(h["B"][j]) for h in history[-n_stable:]
-               if "sd_B" in h and math.isfinite(h["sd_B"][j]) and math.isfinite(h["B"][j]) and h["B"][j]]
-        if rel:
-            lim[j] = min(max(frac[j], noise_k * float(np.median(rel))), max(frac[j], cap))
-    return lim
+    return temperature_settled(history, min_blocks=MIN_BLOCKS, n_blocks=N_RATE_BLOCKS, rate_max=TEMP_RATE_MAX,
+                               joints=CONVERGE_JOINTS, min_seg=2 * len(BLOCK_SPEEDS))
 
 
-def is_converged(history, min_blocks=MIN_BLOCKS, n_stable=N_STABLE_BLOCKS, frac=B_STABLE_FRAC, noise_k=NOISE_K,
-                 joints=CONVERGE_JOINTS, min_seg=2 * len(BLOCK_SPEEDS)):
-    """
-    history：每批一筆 dict（B30 或 B＋T，最好有 sd_B、n_seg）。回傳 (是否完成, 說明, 六軸 spread)。
-    spread_j = 最近 n_stable 批 B30_j 的（最大 − 最小）／平均；六軸都算，只有 joints 用來判定。
-    用換算到 T_REF_C 的 B30，不用原始 B：原始 B 隨溫度一直降（11/30 一小時降 10%），等不到收斂（見檔頭）。
-    判定軸在最近 n_stable 批裡有一批定速段數 < min_seg（例如中途保護性停止、J0 靜止被當成跑完），就當成缺資料。
-    11/30 實機每批每軸都是 20 段（= 2 × BLOCK_SPEEDS 的 10 檔）。
-    """
-    def b30(h):
-        return h["B30"] if "B30" in h else compensate(h["B"], h["T"])
+def _is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
 
-    spreads = [float("nan")] * 6
-    if len(history) >= n_stable:
-        for j in range(6):
-            vals = [b30(h)[j] for h in history[-n_stable:]]
-            if all(math.isfinite(v) for v in vals):
-                spreads[j] = (max(vals) - min(vals)) / abs(float(np.mean(vals)))
-    lim = stable_limits(history, n_stable, frac, noise_k)
-    if len(history) < max(min_blocks, n_stable):
-        return False, f"未滿最少批數 {max(min_blocks, n_stable)}", spreads
-    short = [f"J{j}" for j in joints if any("n_seg" in h and h["n_seg"][j] < min_seg for h in history[-n_stable:])]
-    if short:
-        return False, f"批不完整（定速段數 < {min_seg}，可能中途停止）：" + "、".join(short), spreads
-    missing = [f"J{j}" for j in joints if not math.isfinite(spreads[j])]
-    if missing:
-        return False, "B 缺資料：" + "、".join(missing), spreads
-    bad = [f"J{j} {100 * spreads[j]:.1f}%≥{100 * lim[j]:.1f}%" for j in joints if spreads[j] >= lim[j]]
-    if bad:
-        return False, "B30 未穩定：" + "、".join(bad), spreads
-    return True, (f"B30 最近 {n_stable} 批變化都在門檻內（"
-                  + "、".join(f"J{j} {100 * spreads[j]:.1f}%<{100 * lim[j]:.1f}%" for j in joints) + "）"), spreads
+
+def _is_pos_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+
+
+def stop_rule_problems():
+    """
+    停止條件的設定檢查（預設拒絕）：回傳問題清單（空 = 沒問題）。設定錯了暖機可能永遠判定不了完成（白跑到 MAX_MINUTES），
+    或判定軸是空的、批數夠就直接判定完成（等於沒有停止條件）。
+    """
+    bad = []
+    if TEMP_RATE_MAX is None:
+        bad.append("TEMP_RATE_MAX 尚未設定")
+    elif not _is_pos_num(TEMP_RATE_MAX):
+        bad.append(f"TEMP_RATE_MAX = {TEMP_RATE_MAX!r} 要是正數 [°C/10 分]")
+    if not (_is_int(N_RATE_BLOCKS) and N_RATE_BLOCKS >= 2):
+        bad.append(f"N_RATE_BLOCKS = {N_RATE_BLOCKS!r} 要是 ≥ 2 的整數")
+    if not (_is_int(MIN_BLOCKS) and MIN_BLOCKS >= 1):
+        bad.append(f"MIN_BLOCKS = {MIN_BLOCKS!r} 要是 ≥ 1 的整數")
+    if not _is_pos_num(MAX_MINUTES):
+        bad.append(f"MAX_MINUTES = {MAX_MINUTES!r} 要是正數")
+    if not (isinstance(CONVERGE_JOINTS, (tuple, list)) and len(CONVERGE_JOINTS) > 0
+            and all(_is_int(j) and 0 <= j <= 5 for j in CONVERGE_JOINTS)):
+        bad.append(f"CONVERGE_JOINTS = {CONVERGE_JOINTS!r} 要是 0～5 的軸號，至少一軸")
+    return bad
 
 
 def temperature_abort(result, limit_c):
@@ -204,10 +187,15 @@ def temperature_unreadable(result):
     return [j for j in range(6) if bad[j] > 0 or not math.isfinite(tmax[j])]
 
 
+def fmt_rate(r):
+    return f"{r:+5.2f}" if math.isfinite(r) else f"{'—':>5}"
+
+
 def format_row(k, el, res, why):
     return (f"{k:3d}{el:7.1f} | " + " ".join(f"{b:6.2f}" for b in res["B"]) + " | "
             + " ".join(f"{b:6.2f}" for b in res["B30"]) + " | "
-            + " ".join(f"{t:4.1f}" for t in res["T"]) + f" | {why}")
+            + " ".join(f"{t:4.1f}" for t in res["T"]) + " | "
+            + " ".join(fmt_rate(r) for r in res.get("rate", [float("nan")] * 6)) + f" | {why}")
 
 
 # ============================================================
@@ -216,18 +204,27 @@ def format_row(k, el, res, why):
 
 def main():
     print("=" * 70)
-    print(f" UR5 六軸暖機（B 收斂）：TEST_STAGE = {TEST_STAGE}")
+    print(f" UR5 六軸暖機（溫度穩定）：TEST_STAGE = {TEST_STAGE}")
     print("=" * 70)
     if TEST_STAGE not in ("QUICK", "FULL"):
         print(f"[中止] 未知的 TEST_STAGE {TEST_STAGE!r}"); return
+    rule_bad = stop_rule_problems()
+    if rule_bad:                                   # 設定錯了就不算 max_blocks、不連線（MAX_MINUTES 可能不是數字）
+        print("[FAIL] 停止條件設定有誤，拒絕執行：" + "；".join(rule_bad)); return
     pose_q = list(six.POSES[POSE]["q_deg"])
     segs = six.plan_constvel(BLOCK_SPEEDS, pose_q)
     t_block = six.estimate_total_time(segs, pose_q, "CONSTVEL", pose_q)
     max_blocks = 1 if TEST_STAGE == "QUICK" else max(1, int(math.ceil(MAX_MINUTES * 60.0 / t_block)))
-    print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；最多 {max_blocks} 批")
-    print(f"停止：至少 {MIN_BLOCKS} 批，且最近 {N_STABLE_BLOCKS} 批換算到 {T_REF_C:.0f} °C 的 B30 變化 < 門檻（"
-          + "、".join(f"J{j} {100 * B_STABLE_FRAC[j]:.0f}%" for j in CONVERGE_JOINTS)
-          + f"，雜訊大時放寬到 {NOISE_K:.0f}×sd/B、最多 {100 * LIMIT_CAP:.0f}%；手腕只記錄）")
+    if TEST_STAGE == "FULL" and max_blocks < max(MIN_BLOCKS, N_RATE_BLOCKS):
+        print(f"[FAIL] MAX_MINUTES = {MAX_MINUTES:g} 分鐘（最多 {max_blocks} 批）小於最少判定批數 "
+              f"{max(MIN_BLOCKS, N_RATE_BLOCKS)}，拒絕執行"); return
+    if TEST_STAGE == "QUICK":
+        print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；QUICK 只跑 1 批（不判定停止）")
+    else:
+        print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；最多 {max_blocks} 批（{MAX_MINUTES:.0f} 分鐘）")
+        print(f"停止：至少 {MIN_BLOCKS} 批，且 " + "、".join(f"J{j}" for j in CONVERGE_JOINTS)
+              + f" 最近 {N_RATE_BLOCKS} 批平均溫度的 |溫升速率| 都 < {TEMP_RATE_MAX:g} °C/10 分"
+              + f"（手腕溫度、B、B30 只記錄；冷機開始預估 45～60 分鐘）")
 
     ok, report, (lo, hi) = six.safety_check(segs, "CONSTVEL", pose_q)
     print("\n".join(report))
@@ -257,7 +254,8 @@ def main():
     history, result, t0, logger = [], "未完成", None, None
     print(f"\n{'批':>3}{'分鐘':>7} | " + " ".join(f"{'B' + str(j):>6}" for j in range(6)) + " | "
           + " ".join(f"{'B30_' + str(j):>6}" for j in range(6)) + " | "
-          + " ".join(f"{'T' + str(j):>4}" for j in range(6)) + " | 判定")
+          + " ".join(f"{'T' + str(j):>4}" for j in range(6)) + " | "
+          + " ".join(f"{'dT' + str(j):>5}" for j in range(6)) + " | 判定（dT = 溫升 °C/10 分）")
     try:
         for b in range(max_blocks):
             csv_path = os.path.join(out_dir, f"block_{b + 1:02d}.csv")
@@ -279,7 +277,7 @@ def main():
                 print(f"\n[停止] 第 {b + 1} 批送出前檢查未通過：\n" + "\n".join(failed))
                 result = "停止（送出前檢查未通過）"; break
             if t0 is None:
-                t0 = time.time()
+                t0 = time.monotonic()
             vm.send_urscript(ROBOT_IP, script)
             status, _, _ = vm.wait_for_motion_complete(logger, six.estimate_total_time(segs, q_now, "CONSTVEL", pose_q))
             time.sleep(0.3)
@@ -288,12 +286,12 @@ def main():
                 vm.send_abort(ROBOT_IP)
                 result = f"中止（第 {b + 1} 批 {status}）"; break
             res = block_result(csv_path)
-            el = (time.time() - t0) / 60.0
+            el = (time.monotonic() - t0) / 60.0
             res.update(block=b + 1, t_min=el)
             history.append(res)
-            warm, why, spreads = is_converged(history)
-            res["spread"] = spreads
-            res["limit"] = stable_limits(history)          # 這一批判定實際用的門檻（存檔用）
+            warm, why, rates = is_warm(history)
+            res["rate"] = rates                              # 判定軸 + 手腕的溫升速率（存檔用）
+            res["spread"] = b30_spread(history, N_RATE_BLOCKS)   # B30 最近幾批的變化：只記錄
             print(format_row(b + 1, el, res, why))
             hot = temperature_abort(res, TEMP_ABORT_C)
             if hot:
@@ -305,7 +303,7 @@ def main():
             if TEST_STAGE == "FULL" and warm:
                 result = "暖機完成"; break
         else:
-            result = "QUICK 完成" if TEST_STAGE == "QUICK" else f"達最長時間 {MAX_MINUTES:.0f} 分鐘，未達穩定"
+            result = "QUICK 完成" if TEST_STAGE == "QUICK" else f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"
     except KeyboardInterrupt:
         vm.send_abort(ROBOT_IP)
         result = "中止（Ctrl+C）"
@@ -318,8 +316,8 @@ def main():
         if logger is not None:
             logger.stop()
         with open(os.path.join(out_dir, "warmup_history.json"), "w", encoding="utf-8") as fh:
-            json.dump(dict(result=result, block_speeds=BLOCK_SPEEDS, b_stable_frac=B_STABLE_FRAC, noise_k=NOISE_K,
-                           limit_cap=LIMIT_CAP, n_stable_blocks=N_STABLE_BLOCKS, min_seg=2 * len(BLOCK_SPEEDS),
+            json.dump(dict(result=result, stop_rule="temperature", block_speeds=BLOCK_SPEEDS,
+                           n_rate_blocks=N_RATE_BLOCKS, temp_rate_max=TEMP_RATE_MAX, min_seg=2 * len(BLOCK_SPEEDS),
                            converge_joints=CONVERGE_JOINTS, min_blocks=MIN_BLOCKS, max_minutes=MAX_MINUTES,
                            t_ref_c=T_REF_C, b_temp_coef=B_TEMP_COEF, temp_abort_c=TEMP_ABORT_C,
                            temp_min_valid_c=TEMP_MIN_VALID_C, history=history),
@@ -327,10 +325,12 @@ def main():
         with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
             fh.write(f"模式: {TEST_STAGE}\n結果: {result}\n")
             fh.write("批,分鐘," + ",".join(f"B{j}" for j in range(6)) + "," + ",".join(f"B30_{j}" for j in range(6))
-                     + "," + ",".join(f"T{j}" for j in range(6)) + "\n")
+                     + "," + ",".join(f"T{j}" for j in range(6)) + "," + ",".join(f"dT{j}" for j in range(6))
+                     + "  （dT = 最近幾批的溫升速率 °C/10 分）\n")
             for h in history:
                 fh.write(f"{h['block']},{h['t_min']:.2f}," + ",".join(f"{x:.4f}" for x in h["B"]) + ","
-                         + ",".join(f"{x:.4f}" for x in h["B30"]) + "," + ",".join(f"{x:.2f}" for x in h["T"]) + "\n")
+                         + ",".join(f"{x:.4f}" for x in h["B30"]) + "," + ",".join(f"{x:.2f}" for x in h["T"]) + ","
+                         + ",".join(f"{x:.3f}" for x in h.get("rate", [float("nan")] * 6)) + "\n")
 
     print(f"\n[結果] {result}")
     print(f"[存檔] {out_dir}")
@@ -340,6 +340,9 @@ def main():
               "查明原因前不要再跑暖機。")
     if result == "暖機完成":
         print("接著請直接執行 ur5_six_axis_ident.py（MODE = CONSTVEL、TEST_STAGE = FULL），避免間隔過久又變冷。")
+    if result.startswith("達最長時間"):
+        print(f"{MAX_MINUTES:.0f} 分鐘內溫度沒有穩定（室溫在變？）：手臂已經熱了，仍可接著跑 ur5_six_axis_ident.py；"
+              "請記下室溫與開機時間。")
 
 
 if __name__ == "__main__":

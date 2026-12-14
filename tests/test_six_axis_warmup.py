@@ -5,14 +5,18 @@
 
 1. 一批的規劃：和鑑別程式同一個 plan_constvel，安全檢查（使用者視窗）通過，約 2.3 分鐘。
 2. 模擬一批（剛體模型 + 已知摩擦）：block_result 算回 B、Tc 誤差 < 1%，溫度欄平均正確。
-3. 溫度換算 B30、停止判定（11/30 版：看 B30、最少批數、J0 3%／J1 J2 5%、雜訊放寬、只看 J0～J2、缺資料、11/30 重播）。
-   溫度讀不到、批不完整都當缺資料；雜訊放寬的門檻有上限。
-4. 當天溫度係數擬合（analysis/lib/warmup_fit；含 sd 極小時不丟例外）。
-5. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
-6. main() 端對端（假的 RtdeLogger、不送指令、禁止網路）：FULL 判定完成並寫出紀錄；Ctrl+C 仍送 stopj 並寫出紀錄；
-   上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
-   溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前 3 批正常、第 4 批只有一筆溫度
-   有問題時先停、不判定完成（檢查順序）；溫度設定為 None 時拒絕執行。
+3. 溫度換算 B30（只記錄）。
+4. 停止判定（12/14 起看溫度，warmup_fit.temperature_settled）：最少批數、速率算式、門檻邊界、升溫／降溫都未完成、
+   只看 J0～J2、溫度或時刻缺值、批不完整、門檻設定錯誤都當未完成；11/30、12/10 上午、12/10 下午實際暖機重播
+   （舊規則都在第 4 批判定完成，新規則不會）；熱機開始溫升先慢後快（所以至少 6 批）；指數接近平衡的冷機在 40～48 分判定。
+5. 舊規則（11/30～12/10 看 B30，warmup_fit.b30_converged）：留給 11/26 的分析重播，算式不變。
+6. 當天溫度係數擬合（analysis/lib/warmup_fit；含 sd 極小時不丟例外）。
+7. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
+8. main() 端對端（假的 RtdeLogger、假時鐘：每批 140 秒、不送指令、禁止網路）：溫度不變時第 MIN_BLOCKS 批判定完成並寫出紀錄；
+   溫度先升後平時在第 8 批判定完成；溫度一直升時跑到 MAX_MINUTES，結果以「達最長時間」開頭（健康指標認得）；
+   Ctrl+C 仍送 stopj 並寫出紀錄；上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
+   溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前幾批正常、最後一批只有一筆溫度
+   有問題時先停、不判定完成（檢查順序）；溫度設定或停止條件設定錯誤時拒絕執行。
    每個 RtdeLogger 最後都要 stop。
 """
 
@@ -42,29 +46,59 @@ import ur5_six_axis_ident as six
 import ur5_six_axis_warmup as wu
 sys.path.insert(0, os.path.join(ROOT, "analysis", "lib"))
 import warmup_fit as wf  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "analysis", "health"))
+import health_index as hi  # noqa: E402
 import sim_six_axis as sim
 
 Q0 = list(six.POSES["SIX"]["q_deg"])
+DT = 7.0 / 3.0                    # 每批約 2.33 分
 
 
 def hist(*rows, T=30.0):
-    """溫度預設 30 °C（B30 = B），不給 sd_B → 門檻就是 B_STABLE_FRAC。"""
+    """（舊規則用）溫度預設 30 °C（B30 = B），不給 sd_B → 門檻就是 B30_STABLE_FRAC。"""
     return [dict(B=list(r), T=[T] * 6) for r in rows]
+
+
+def thist(*temps, dt=DT, n_seg=None):
+    """暖機紀錄（只有時刻與溫度）：第 k 批在 dt·k 分結束；temps 每個元素是六軸溫度，或一個數字（六軸相同）。"""
+    rows = []
+    for k, t in enumerate(temps):
+        r = dict(block=k + 1, t_min=dt * (k + 1), T=list(t) if isinstance(t, (list, tuple)) else [t] * 6)
+        if n_seg is not None:
+            r["n_seg"] = list(n_seg)
+        rows.append(r)
+    return rows
+
+
+def flat(n, T=30.0):
+    return thist(*([T] * n))
 
 
 # 11/30 暖機 FULL 實際 5 批（warmup_history.json，程式自己的 0.05～0.20 速度範圍）
 H1130 = [
     dict(B=[28.848, 21.860, 28.969, 2.947, 2.578, 3.805], sd_B=[0.320, 0.538, 0.317, 0.121, 0.090, 0.125],
-         T=[27.38, 28.15, 29.04, 33.11, 33.57, 33.24]),
+         T=[27.38, 28.15, 29.04, 33.11, 33.57, 33.24], t_min=2.325),
     dict(B=[28.611, 20.966, 28.801, 2.848, 2.710, 3.832], sd_B=[0.336, 0.657, 0.457, 0.135, 0.061, 0.125],
-         T=[27.56, 28.30, 29.22, 33.42, 34.04, 33.75]),
+         T=[27.56, 28.30, 29.22, 33.42, 34.04, 33.75], t_min=4.657),
     dict(B=[28.318, 21.136, 28.181, 2.886, 2.711, 3.828], sd_B=[0.314, 0.512, 0.309, 0.127, 0.098, 0.143],
-         T=[27.77, 28.52, 29.41, 33.75, 34.47, 34.24]),
+         T=[27.77, 28.52, 29.41, 33.75, 34.47, 34.24], t_min=6.990),
     dict(B=[28.137, 21.188, 27.813, 2.769, 2.604, 3.929], sd_B=[0.313, 0.565, 0.212, 0.134, 0.100, 0.127],
-         T=[27.98, 28.70, 29.58, 34.05, 34.89, 34.70]),
+         T=[27.98, 28.70, 29.58, 34.05, 34.89, 34.70], t_min=9.321),
     dict(B=[28.041, 20.949, 27.421, 2.844, 2.615, 3.925], sd_B=[0.255, 0.373, 0.520, 0.113, 0.092, 0.117],
-         T=[28.20, 28.91, 29.76, 34.35, 35.30, 35.14]),
+         T=[28.20, 28.91, 29.76, 34.35, 35.30, 35.14], t_min=11.654),
 ]
+for _h in H1130:
+    _h["n_seg"] = [20] * 6
+
+# 12/10 暖機 FULL 實際每批的結束時刻與平均溫度（上午：開機約一小時後；下午：午休關機後冷機開始）。兩次舊規則都在第 4 批判定完成。
+H1210_AM = [dict(t_min=2.324, T=[30.34, 31.09, 31.48, 36.99, 38.72, 39.14]),
+            dict(t_min=4.658, T=[30.36, 31.09, 31.49, 37.11, 38.91, 39.35]),
+            dict(t_min=6.990, T=[30.45, 31.11, 31.61, 37.23, 39.09, 39.55]),
+            dict(t_min=9.323, T=[30.57, 31.22, 31.72, 37.35, 39.27, 39.72])]
+H1210_PM = [dict(t_min=2.326, T=[26.52, 26.91, 27.89, 28.94, 28.74, 27.78]),
+            dict(t_min=4.658, T=[27.23, 27.45, 28.56, 30.38, 30.21, 29.55]),
+            dict(t_min=6.990, T=[27.69, 27.96, 29.00, 31.34, 31.24, 30.72]),
+            dict(t_min=9.322, T=[28.03, 28.32, 29.32, 32.01, 32.04, 31.64])]
 
 
 class Plan(unittest.TestCase):
@@ -117,92 +151,215 @@ class Compensate(unittest.TestCase):
         self.assertTrue(all(math.isfinite(x) for x in b))
 
     def test_temperature_only_drift_is_flat(self):
-        """B 完全照 k 隨溫度降：原始 B 一直降，B30 不變。"""
+        """B 完全照 k 隨溫度降：原始 B 一直降，B30 不變（b30_spread 是上機每批存的紀錄）。"""
         T = [27.0, 27.6, 28.2, 28.8, 29.4]
         rows = [dict(B=[26.0 * (1 + wu.B_TEMP_COEF[j] * (t - 30)) for j in range(6)], T=[t] * 6) for t in T]
         raw = (rows[-3]["B"][0] - rows[-1]["B"][0]) / rows[-1]["B"][0]
-        self.assertGreater(raw, 0.03)                            # 舊版（原始 B、3%）會判定未收斂
-        ok, why, sp = wu.is_converged(rows)
-        self.assertTrue(ok, why)
+        self.assertGreater(raw, 0.03)                            # 原始 B 三批差 > 3%
+        sp = wu.b30_spread(rows, wu.N_RATE_BLOCKS)
         self.assertLess(max(sp[:3]), 1e-9)
+        self.assertTrue(wf.b30_converged(rows)[0])               # 舊規則（看 B30）會判定完成
 
 
-class Converged(unittest.TestCase):
+class TempSettled(unittest.TestCase):
+    """12/14 起的停止條件：J0～J2 最近 3 批的 |溫升速率| < 0.3 °C/10 分，至少 MIN_BLOCKS 批。"""
+    N = wu.MIN_BLOCKS
+
+    def test_settings(self):
+        self.assertEqual((wu.MIN_BLOCKS, wu.N_RATE_BLOCKS, wu.TEMP_RATE_MAX, tuple(wu.CONVERGE_JOINTS)), (6, 3, 0.3, (0, 1, 2)))
+        self.assertEqual(wu.MAX_MINUTES, 90.0)
+        self.assertEqual(wu.stop_rule_problems(), [])
+
+    def test_min_blocks(self):
+        ok, why, rates = wu.is_warm(flat(self.N - 1))
+        self.assertFalse(ok); self.assertIn(f"未滿最少批數 {self.N}", why)
+        self.assertEqual(rates[:3], [0.0] * 3)                   # 速率照算（3 批就有）
+        ok, why, _ = wu.is_warm(flat(self.N))
+        self.assertTrue(ok, why)
+
+    def test_rate_formula(self):
+        """3 批等間隔：速率 = (T3 − T1) / (2Δt) × 10 [°C/10 分]。"""
+        h = thist(30.0, 30.1, 30.3)
+        self.assertAlmostEqual(wf.temp_rates(h)[0], 0.3 / (2 * DT) * 10)
+        self.assertTrue(all(math.isnan(x) for x in wf.temp_rates(h[:2])))      # 不到 3 批 → NaN
+        self.assertAlmostEqual(wf.temp_rates(h, 2)[0], 0.2 / DT * 10)           # n_blocks = 2：最近 2 批
+        self.assertTrue(all(math.isnan(x) for x in wf.temp_rates(h, 1)))        # 1 批算不出斜率
+
+    def test_rising_not_warm(self):
+        h = thist(*[30.0 + 0.1 * k for k in range(self.N)])      # 每批升 0.1 °C → +0.43 °C/10 分
+        ok, why, rates = wu.is_warm(h)
+        self.assertFalse(ok); self.assertIn("溫度還在變", why)
+        for j in range(3):
+            self.assertIn(f"J{j} +0.43", why)
+        self.assertAlmostEqual(rates[0], 0.2 / (2 * DT) * 10)
+
+    def test_threshold_edge(self):
+        base = [30.0] * (self.N - 3)
+        for r, want in ((0.299, True), (0.301, False)):
+            d = r * 2 * DT / 10                                  # 最近 3 批頭尾溫差
+            with self.subTest(rate=r):
+                self.assertEqual(wu.is_warm(thist(*base, 30.0, 30.0 + d / 2, 30.0 + d))[0], want)
+
+    def test_cooling_also_not_warm(self):
+        """降溫也算還沒平衡（例如剛跑完較重的實驗，比暖機動作的平衡溫度還熱）。"""
+        ok, why, rates = wu.is_warm(thist(*[31.0 - 0.1 * k for k in range(self.N)]))
+        self.assertFalse(ok); self.assertIn("J0 -0.43", why)
+        self.assertLess(rates[0], 0)
+
+    def test_wrists_ignored(self):
+        h = thist(*[[30.0, 30.0, 30.0, 33.0 + 0.3 * k, 34.0 + 0.3 * k, 35.0 + 0.3 * k] for k in range(self.N)])
+        ok, why, rates = wu.is_warm(h)
+        self.assertTrue(ok, why)
+        self.assertGreater(min(rates[3:]), 1.0)                  # 手腕還在升（+1.29），只記錄
+
+    def test_one_judge_joint_rising(self):
+        h = thist(*[[30.0, 30.0 + 0.1 * k, 30.0, 30.0, 30.0, 30.0] for k in range(self.N)])
+        ok, why, _ = wu.is_warm(h)
+        self.assertFalse(ok); self.assertIn("J1", why); self.assertNotIn("J0", why)
+
+    def test_missing_temperature(self):
+        h = flat(self.N)
+        h[-2]["T"] = list(h[-2]["T"]); h[-2]["T"][1] = float("nan")
+        ok, why, rates = wu.is_warm(h)
+        self.assertFalse(ok); self.assertIn("溫度缺資料：J1", why)
+        self.assertTrue(math.isnan(rates[1]))
+        h = flat(self.N + 1)
+        h[0]["T"] = [float("nan")] * 6                           # 比最近 3 批還舊的批缺值不影響
+        self.assertTrue(wu.is_warm(h)[0])
+        h = flat(self.N)
+        h[-1]["T"] = None                                         # 整個溫度欄沒有 → 缺資料
+        self.assertFalse(wu.is_warm(h)[0])
+
+    def test_bad_time(self):
+        """批結束時刻缺值、沒有拉開或倒退（例如時鐘出錯）→ 速率 NaN → 未完成（預設拒絕）。"""
+        h = flat(self.N)
+        for r in h[-3:]:
+            r["t_min"] = 5.0
+        ok, why, _ = wu.is_warm(h)
+        self.assertFalse(ok); self.assertIn("溫度缺資料", why)
+        h = flat(self.N); h[-1]["t_min"] = h[-2]["t_min"] - 0.1   # 時刻倒退 → 預設拒絕
+        self.assertFalse(wu.is_warm(h)[0])
+        h = flat(self.N); h[-1]["t_min"] = None
+        self.assertFalse(wu.is_warm(h)[0])
+        h = flat(self.N); del h[-1]["t_min"]
+        self.assertFalse(wu.is_warm(h)[0])
+
+    def test_incomplete_block(self):
+        """沒照計畫動的批不發熱，溫度會變平：判定軸最近 3 批有一批定速段數不足或缺值就不判定完成。"""
+        h = thist(*([30.0] * self.N), n_seg=[20] * 6)
+        self.assertTrue(wu.is_warm(h)[0])
+        h[-1]["n_seg"] = [20, 4, 20, 2, 2, 2]                    # 中途停止：J1 只剩 4 段（手腕不判定）
+        ok, why, _ = wu.is_warm(h)
+        self.assertFalse(ok); self.assertIn("批不完整", why); self.assertIn("J1", why); self.assertNotIn("J3", why)
+        for bad_val in (None, "", float("nan")):
+            h = thist(*([30.0] * self.N), n_seg=[20] * 6)
+            h[-1]["n_seg"] = [20, bad_val, 20, 20, 20, 20]
+            ok, why, _ = wu.is_warm(h)
+            self.assertFalse(ok); self.assertIn("批不完整", why); self.assertIn("J1", why)
+        h = thist(*([30.0] * self.N), n_seg=[20] * 6)
+        h[-4]["n_seg"] = [0] * 6                                 # 比最近 3 批還舊：不影響
+        self.assertTrue(wu.is_warm(h)[0])
+
+    def test_bad_threshold_refused(self):
+        for bad in (None, 0, -0.3, float("nan"), float("inf"), "0.3", True):
+            with self.subTest(rate_max=bad):
+                self.assertFalse(wf.temperature_settled(flat(self.N), rate_max=bad)[0])
+
+    def test_no_judge_joint_refused(self):
+        """判定軸是空的：不能因為「沒有軸還在升溫」就判定完成（預設拒絕）。"""
+        ok, why, _ = wf.temperature_settled(flat(self.N), joints=())
+        self.assertFalse(ok)
+        self.assertEqual(why, "沒有判定軸")
+
+    def test_replay_real_warmups(self):
+        """
+        11/30、12/10 上午、12/10 下午三次實際暖機：舊規則（看 B30）都在第 4 批判定完成，
+        新規則就算最少批數放寬到紀錄的批數，也因為溫度還在升（0.4～1.9 °C/10 分）不會判定完成。
+        """
+        for name, h in (("1130", H1130), ("1210am", H1210_AM), ("1210pm", H1210_PM)):
+            with self.subTest(name=name):
+                ok, why, _ = wf.temperature_settled(h, min_blocks=len(h))
+                self.assertFalse(ok); self.assertIn("溫度還在變", why)
+                self.assertFalse(any(wu.is_warm(h[:k])[0] for k in range(1, len(h) + 1)))
+        self.assertEqual([wf.b30_converged(H1130[:k])[0] for k in range(1, 6)], [False, False, False, True, True])
+        self.assertGreater(min(wf.temp_rates(H1210_PM)[:3]), 1.5)        # 下午第 4 批還在升 +1.6～1.9
+        self.assertGreater(min(wf.temp_rates(H1130)[:3]), 0.7)           # 11/30 第 5 批 +0.75～0.92
+
+    def test_lag_phase_needs_min_blocks(self):
+        """
+        熱機開始時溫升先慢後快：12/10 上午第 3 批三軸速率都 < 0.3（最少批數若是 3，第 3 批、7 分鐘就判定完成），
+        第 4 批又升到 J0 +0.44、J2 +0.49 —— 所以最少 6 批。
+        """
+        ok, why, r = wf.temperature_settled(H1210_AM[:3], min_blocks=3)
+        self.assertTrue(ok, why)
+        self.assertLess(max(r[:3]), 0.3)
+        self.assertGreater(max(wf.temp_rates(H1210_AM[:4])[:3]), 0.4)
+        self.assertGreaterEqual(wu.MIN_BLOCKS, 6)
+
+    def test_exponential_approach(self):
+        """
+        冷機開始（指數接近平衡，時間常數 25 分、共升 4 °C，類似 12/10 下午）：約 44 分判定完成，
+        判定時離平衡 < 0.75 °C，前一批還沒完成。
+        """
+        tau, rise = 25.0, 4.0
+        temps = [30.0 - rise * math.exp(-DT * (k + 1) / tau) for k in range(40)]
+        h = thist(*temps)
+        k = next(i for i in range(len(h)) if wu.is_warm(h[:i + 1])[0])
+        self.assertTrue(40.0 < h[k]["t_min"] < 48.0, h[k]["t_min"])
+        self.assertLess(30.0 - temps[k], 0.75)
+        self.assertFalse(wu.is_warm(h[:k])[0])
+
+
+class LegacyB30(unittest.TestCase):
+    """11/30～12/10 的停止條件（看 B30）：12/14 起上機不用，留在 warmup_fit 給 11/26 的分析重播。算式不變。"""
     W = (25.6, 19.5, 27.3, 2.6, 2.3, 3.0)
 
     def test_min_blocks(self):
-        ok, why, _ = wu.is_converged(hist(self.W, self.W, self.W))
+        ok, why, _ = wf.b30_converged(hist(self.W, self.W, self.W))
         self.assertFalse(ok); self.assertIn("最少批數", why)
-        ok, why, _ = wu.is_converged(hist(self.W, self.W, self.W, self.W))
+        ok, why, _ = wf.b30_converged(hist(self.W, self.W, self.W, self.W))
         self.assertTrue(ok, why)
 
-    def test_stable(self):
+    def test_stable_and_drifting(self):
         rows = [(30.5, 23.4, 32.3, 3.0, 2.8, 4.0), self.W, [x * 1.01 for x in self.W], [x * 0.995 for x in self.W]]
-        ok, why, sp = wu.is_converged(hist(*rows))
+        ok, why, sp = wf.b30_converged(hist(*rows))
         self.assertTrue(ok, why)
-        self.assertLess(sp[0], wu.B_STABLE_FRAC[0])
-
-    def test_big_joint_drifting(self):
+        self.assertLess(sp[0], wf.B30_STABLE_FRAC[0])
         rows = [self.W, (27.4, 19.1, 27.5, 2.8, 2.4, 3.3), (25.9, 19.7, 27.2, 2.7, 2.4, 2.9), (25.6, 19.5, 27.3, 2.6, 2.3, 3.0)]
-        ok, why, _ = wu.is_converged(hist(*rows))   # 同溫度下 J0 還在降 6.7%
+        ok, why, _ = wf.b30_converged(hist(*rows))              # 同溫度下 J0 還在降 6.7%
         self.assertFalse(ok); self.assertIn("J0", why)
 
-    def test_j1_j2_looser_than_j0(self):
-        rows = [self.W, self.W, (25.6, 19.5 * 1.04, 27.3 * 1.04, 2.6, 2.3, 3.0), self.W]
-        ok, why, _ = wu.is_converged(hist(*rows))   # J1、J2 差 4% < 5%
-        self.assertTrue(ok, why)
-
-    def test_noise_widens_limit(self):
+    def test_noise_widens_limit_with_cap(self):
         rows = hist(self.W, self.W, (25.6, 19.5 * 1.07, 27.3, 2.6, 2.3, 3.0), self.W)
-        self.assertFalse(wu.is_converged(rows)[0])                 # J1 差 7% > 5%
+        self.assertFalse(wf.b30_converged(rows)[0])              # J1 差 7% > 5%
         for h in rows:
-            h["sd_B"] = [0.3, 19.5 * 0.04, 0.3, 0.1, 0.1, 0.1]     # J1 每批 sd 4% → 門檻 8%
-        ok, why, _ = wu.is_converged(rows)
-        self.assertTrue(ok, why)
+            h["sd_B"] = [0.3, 19.5 * 0.04, 0.3, 0.1, 0.1, 0.1]  # J1 每批 sd 4% → 門檻 8%
+        self.assertTrue(wf.b30_converged(rows)[0])
+        rows = hist(self.W, self.W, self.W, self.W)
+        for h in rows:
+            h["sd_B"] = [x * 0.08 for x in self.W]               # 每批 sd 8% → 2×sd 16%，上限 10%
+        lim = wf.b30_limits(rows)
+        self.assertAlmostEqual(lim[1], wf.B30_LIMIT_CAP)
+        rows[-1]["B"] = list(rows[-1]["B"]); rows[-1]["B"][1] *= 1.12
+        ok, why, _ = wf.b30_converged(rows)                      # J1 差 12% > 10%
+        self.assertFalse(ok); self.assertIn("J1", why)
 
-    def test_wrist_noise_ignored(self):
-        rows = [self.W, self.W, (25.6, 19.5, 27.3, 2.9, 2.0, 4.0), self.W]
-        ok, why, sp = wu.is_converged(hist(*rows))
-        self.assertTrue(ok, why)
-        self.assertGreater(sp[5], 0.2)
-
-    def test_missing(self):
-        rows = [self.W, self.W, self.W, (float("nan"),) + self.W[1:]]
-        ok, why, _ = wu.is_converged(hist(*rows))
-        self.assertFalse(ok); self.assertIn("缺資料", why)
-
-    def test_missing_temperature_not_converged(self):
-        """判定軸溫度讀不到：不能拿原始 B 當 B30 判定完成（11/30 資料原本會判定完成）。"""
+    def test_missing_and_incomplete(self):
         rows = copy.deepcopy(H1130)
         for h in rows:
             h["T"][0] = float("nan")
-        ok, why, _ = wu.is_converged(rows)
+        ok, why, _ = wf.b30_converged(rows)
         self.assertFalse(ok); self.assertIn("缺資料", why); self.assertIn("J0", why)
-
-    def test_incomplete_block(self):
         rows = hist(self.W, self.W, self.W, self.W)
         for h in rows:
             h["n_seg"] = [20] * 6
-        self.assertTrue(wu.is_converged(rows)[0])
-        rows[-1]["n_seg"] = [20, 4, 20, 2, 2, 2]                # 中途停止：J1 只剩 4 段（手腕不判定）
-        ok, why, _ = wu.is_converged(rows)
-        self.assertFalse(ok); self.assertIn("批不完整", why); self.assertIn("J1", why)
-        self.assertNotIn("J3", why)
-
-    def test_limit_cap(self):
-        rows = hist(self.W, self.W, self.W, self.W)
-        for h in rows:
-            h["sd_B"] = [x * 0.08 for x in self.W]              # 每批 sd 8% → 2×sd 16%，上限 10%
-        lim = wu.stable_limits(rows)
-        self.assertAlmostEqual(lim[1], wu.LIMIT_CAP)
-        self.assertAlmostEqual(lim[0], wu.LIMIT_CAP)
-        rows[-1]["B"] = list(rows[-1]["B"]); rows[-1]["B"][1] *= 1.12
-        ok, why, _ = wu.is_converged(rows)                       # J1 差 12% > 10%：不能因為雜訊大就判定完成
-        self.assertFalse(ok); self.assertIn("J1", why)
+        rows[-1]["n_seg"] = [20, 4, 20, 2, 2, 2]
+        ok, why, _ = wf.b30_converged(rows)
+        self.assertFalse(ok); self.assertIn("批不完整", why)
 
     def test_replay_1130(self):
-        """11/30 實際暖機：新規則在第 4 批（9.3 分鐘）判定 B30 穩定；J0 的 B30 五批只差 < 1%。"""
-        got = [wu.is_converged(H1130[:k])[0] for k in range(1, 6)]
+        """11/30 實際暖機：舊規則在第 4 批（9.3 分鐘）判定 B30 穩定；J0 的 B30 五批只差 < 1%。"""
+        got = [wf.b30_converged(H1130[:k])[0] for k in range(1, 6)]
         self.assertEqual(got, [False, False, False, True, True])
         b30 = [wu.compensate(h["B"], h["T"])[0] for h in H1130]
         self.assertLess((max(b30) - min(b30)) / np.mean(b30), 0.01)
@@ -285,6 +442,24 @@ def no_network(*a, **k):
     raise RuntimeError("測試中禁止任何網路連線")
 
 
+class FakeClock:
+    """假的 time 模組：每呼叫一次 time() 前進 step 秒（約一批的長度），sleep 不等待 —— t_min 才像真的上機（每批約 2.3 分）。"""
+
+    def __init__(self, step=140.0):
+        self.t, self.step = 1.0e9, step
+
+    def time(self):
+        self.t += self.step
+        return self.t
+
+    def monotonic(self):
+        self.t += self.step
+        return self.t
+
+    def sleep(self, s):
+        pass
+
+
 class FakeLogger:
     """
     假的 RtdeLogger：start() 時把模擬好的一批 CSV 複製到 csv_path；姿態停在 SIX。
@@ -314,7 +489,7 @@ class FakeLogger:
 
 
 class MainOffline(unittest.TestCase):
-    """main() 端對端，不連手臂：RtdeLogger、送指令、等待動作、中止都換成假的，網路一律禁止。"""
+    """main() 端對端，不連手臂：RtdeLogger、送指令、等待動作、中止、時鐘都換成假的，網路一律禁止。"""
 
     @classmethod
     def setUpClass(cls):
@@ -324,6 +499,7 @@ class MainOffline(unittest.TestCase):
         FakeLogger.src = os.path.join(cls.tmp, "sim_block.csv")
         sim.write_csv(FakeLogger.src, T, Q, QD, QDD, noise_a=0.0)
         df = pd.read_csv(FakeLogger.src)
+        cls.df = df
         cols = [f"joint_temp_{j}" for j in range(6)]
         cls.n_rows = len(df)
         csvs = dict(hot=df.assign(**{c: 51.0 for c in cols}),        # 超過溫度上限 50 °C
@@ -333,7 +509,7 @@ class MainOffline(unittest.TestCase):
         one.loc[len(one) // 2, "joint_temp_2"] = 0.0                 # 只有 J2 一筆是 0，其他都正常
         csvs["onezero"] = one
         hot1 = df.copy()
-        hot1.loc[len(hot1) // 2, "joint_temp_0"] = 51.0              # 只有 J0 一筆超過上限：平均溫度、B30 幾乎不變
+        hot1.loc[len(hot1) // 2, "joint_temp_0"] = 51.0              # 只有 J0 一筆超過上限：平均溫度幾乎不變
         csvs["onehot"] = hot1
         for name, d in csvs.items():
             setattr(cls, f"{name}_csv", os.path.join(cls.tmp, f"sim_{name}.csv"))
@@ -342,6 +518,14 @@ class MainOffline(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def temp_csv(cls, T):
+        """整批六軸溫度都是 T 的模擬 CSV（同一個 T 只寫一次）。"""
+        p = os.path.join(cls.tmp, f"sim_T{T:.4f}.csv")
+        if not os.path.exists(p):
+            cls.df.assign(**{f"joint_temp_{j}": T for j in range(6)}).to_csv(p, index=False)
+        return p
 
     def patches(self, stage, out, wait=None, extra=()):
         self.sent, self.aborts = [], []
@@ -353,6 +537,7 @@ class MainOffline(unittest.TestCase):
             mock.patch.object(wu, "TEST_STAGE", stage),
             mock.patch.object(wu, "OUTPUT_DIR", out),
             mock.patch.object(wu, "rtde_receive", object()),
+            mock.patch.object(wu, "time", FakeClock()),
             mock.patch.object(wu.vm, "RtdeLogger", FakeLogger),
             mock.patch.object(wu.vm, "send_urscript", lambda ip, s: self.sent.append(s)),
             mock.patch.object(wu.vm, "send_abort", lambda ip: self.aborts.append(ip)),
@@ -380,22 +565,70 @@ class MainOffline(unittest.TestCase):
             s = fh.read()
         return d, h, s
 
+    def refused(self, extra):
+        """設定錯誤：回傳印出的文字；不能連線、建資料夾或送指令。"""
+        out, buf = tempfile.mkdtemp(dir=self.tmp), io.StringIO()
+        with contextlib.ExitStack() as st:
+            for p in self.patches("FULL", out, extra=extra):
+                st.enter_context(p)
+            st.enter_context(contextlib.redirect_stdout(buf))
+            wu.main()
+        self.assertEqual(FakeLogger.instances, [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(os.listdir(out), [])
+        return buf.getvalue()
+
     def test_full_converges_and_logs(self):
         d, h, s = self.run_main("FULL")
         self.assertEqual(h["result"], "暖機完成")
-        self.assertEqual(len(h["history"]), wu.MIN_BLOCKS)          # 模擬每批相同、30 °C → 第 4 批判定完成
+        self.assertEqual(len(h["history"]), wu.MIN_BLOCKS)          # 模擬每批相同、30 °C → 第 MIN_BLOCKS 批判定完成
         self.assertEqual(len(self.sent), wu.MIN_BLOCKS)
         self.assertEqual(self.aborts, [])
         for k, r in enumerate(h["history"]):
             self.assertTrue(os.path.isfile(os.path.join(d, f"block_{k + 1:02d}.csv")))
             self.assertEqual(len(r["B30"]), 6)
-            self.assertEqual(len(r["limit"]), 6)
+            self.assertEqual(len(r["rate"]), 6)
+            self.assertEqual(len(r["spread"]), 6)
             self.assertEqual(r["n_seg"], [2 * len(wu.BLOCK_SPEEDS)] * 6)
+            self.assertAlmostEqual(r["t_min"], 140.0 / 60.0 * (k + 1))   # 假時鐘：每批 140 秒
+        self.assertEqual(h["history"][-1]["rate"][:3], [0.0] * 3)
         self.assertIn("結果: 暖機完成", s)
         self.assertIn("B30_0", s)
-        want = dict(limit_cap=wu.LIMIT_CAP, n_stable_blocks=wu.N_STABLE_BLOCKS, min_seg=2 * len(wu.BLOCK_SPEEDS),
-                    max_minutes=wu.MAX_MINUTES, temp_abort_c=wu.TEMP_ABORT_C, temp_min_valid_c=wu.TEMP_MIN_VALID_C)
+        self.assertIn("dT0", s)
+        want = dict(stop_rule="temperature", n_rate_blocks=wu.N_RATE_BLOCKS, temp_rate_max=wu.TEMP_RATE_MAX,
+                    min_blocks=wu.MIN_BLOCKS, min_seg=2 * len(wu.BLOCK_SPEEDS), max_minutes=wu.MAX_MINUTES,
+                    temp_abort_c=wu.TEMP_ABORT_C, temp_min_valid_c=wu.TEMP_MIN_VALID_C)
         self.assertEqual({k: h[k] for k in want}, want)              # 判定用的設定都要存檔
+        for old in ("b_stable_frac", "noise_k", "limit_cap", "n_stable_blocks"):
+            self.assertNotIn(old, h)
+
+    def test_settles_after_rise(self):
+        """溫度先升後平（每批 140 秒）：第 6、7 批最近 3 批還升 0.45、0.25 °C，第 8 批只升 0.07 °C（+0.15 °C/10 分）才判定完成。"""
+        temps = [30.0, 30.4, 30.8, 31.1, 31.35, 31.55, 31.6, 31.62, 31.63, 31.635]
+        seq = [self.temp_csv(t) for t in temps]
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(FakeLogger, "src_seq", seq)])
+        self.assertEqual(h["result"], "暖機完成")
+        self.assertEqual(len(h["history"]), 8)
+        self.assertEqual(len(self.sent), 8)
+        self.assertAlmostEqual(h["history"][-1]["rate"][0], 0.07 / (2 * 140.0 / 60.0) * 10, places=6)
+        self.assertGreater(h["history"][-2]["rate"][0], wu.TEMP_RATE_MAX)
+        self.assertEqual(self.aborts, [])
+
+    def test_rising_runs_to_max_minutes(self):
+        """溫度一直升（每批 +0.2 °C）：不判定完成，跑到 MAX_MINUTES 停止；結果以「達最長時間」開頭（健康指標認得）。"""
+        t_block = six.estimate_total_time(six.plan_constvel(wu.BLOCK_SPEEDS, Q0), Q0, "CONSTVEL", Q0)
+        n = int(math.ceil(20.0 * 60.0 / t_block))
+        self.assertGreater(n, wu.MIN_BLOCKS)
+        seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(n)]
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 20.0),
+                                               mock.patch.object(FakeLogger, "src_seq", seq)])
+        self.assertEqual(h["result"], "達最長時間 20 分鐘，溫度未穩定")
+        self.assertTrue(h["result"].startswith(hi.WARM_OK))
+        self.assertEqual(len(h["history"]), n)
+        self.assertEqual(len(self.sent), n)
+        self.assertEqual(self.aborts, [])
+        self.assertEqual(h["max_minutes"], 20.0)
+        self.assertGreater(h["history"][-1]["rate"][0], 0.8)
 
     def test_ctrl_c_still_aborts_and_logs(self):
         calls = []
@@ -460,7 +693,7 @@ class MainOffline(unittest.TestCase):
 
     def test_temperature_checks_come_before_completion(self):
         """
-        第 1～3 批正常、第 4 批只有一筆溫度有問題（B30 幾乎不變）：只看 B30 的話第 4 批就判定完成，
+        前 MIN_BLOCKS − 1 批正常、最後一批只有一筆溫度有問題（平均溫度幾乎不變）：只看溫升速率的話這批就判定完成，
         但讀不到溫度、溫度上限都要先停 —— 鎖住檢查順序，以後把完成判定移到前面，這個測試會失敗。
         """
         n, good = self.n_rows, FakeLogger.src
@@ -470,8 +703,8 @@ class MainOffline(unittest.TestCase):
             with self.subTest(src=os.path.basename(src)):
                 seq = [good] * (wu.MIN_BLOCKS - 1) + [src]
                 d, h, s = self.run_main("FULL", extra=[mock.patch.object(FakeLogger, "src_seq", seq)])
-                ok, why, _ = wu.is_converged(h["history"])
-                self.assertTrue(ok, why)                             # 前提：只看 B30 的話已經判定完成
+                ok, why, _ = wu.is_warm(h["history"])
+                self.assertTrue(ok, why)                             # 前提：只看溫升速率的話已經判定完成
                 self.assertEqual(h["result"], result)
                 self.assertEqual(len(self.sent), wu.MIN_BLOCKS)
                 self.assertEqual(len(h["history"]), wu.MIN_BLOCKS)
@@ -489,16 +722,26 @@ class MainOffline(unittest.TestCase):
         """TEMP_ABORT_C 或 TEMP_MIN_VALID_C 設成 None：不連線、不建資料夾、不送任何指令（預設拒絕）。"""
         for name in ("TEMP_ABORT_C", "TEMP_MIN_VALID_C"):
             with self.subTest(name=name):
-                out, buf = tempfile.mkdtemp(dir=self.tmp), io.StringIO()
-                with contextlib.ExitStack() as st:
-                    for p in self.patches("FULL", out, extra=[mock.patch.object(wu, name, None)]):
-                        st.enter_context(p)
-                    st.enter_context(contextlib.redirect_stdout(buf))
-                    wu.main()
-                self.assertIn(f"[FAIL] {name} 尚未設定", buf.getvalue())
-                self.assertEqual(FakeLogger.instances, [])
-                self.assertEqual(self.sent, [])
-                self.assertEqual(os.listdir(out), [])
+                txt = self.refused([mock.patch.object(wu, name, None)])
+                self.assertIn(f"[FAIL] {name} 尚未設定", txt)
+
+    def test_bad_stop_rule_settings_refuse(self):
+        """停止條件設定錯了暖機永遠判定不了完成（或算不出最多幾批）：一律拒絕執行（預設拒絕），QUICK 也一樣。"""
+        cases = [("TEMP_RATE_MAX", None), ("TEMP_RATE_MAX", 0), ("TEMP_RATE_MAX", -0.3), ("TEMP_RATE_MAX", float("nan")),
+                 ("TEMP_RATE_MAX", "0.3"), ("TEMP_RATE_MAX", True), ("N_RATE_BLOCKS", 1), ("N_RATE_BLOCKS", 2.5),
+                 ("N_RATE_BLOCKS", True), ("MIN_BLOCKS", 0), ("MIN_BLOCKS", True), ("MAX_MINUTES", None),
+                 ("MAX_MINUTES", 0), ("MAX_MINUTES", float("inf")), ("CONVERGE_JOINTS", ()), ("CONVERGE_JOINTS", None),
+                 ("CONVERGE_JOINTS", (0, 6)), ("CONVERGE_JOINTS", (-1,)), ("CONVERGE_JOINTS", (True,)),
+                 ("CONVERGE_JOINTS", "012")]
+        for name, val in cases:
+            with self.subTest(name=name, val=val):
+                txt = self.refused([mock.patch.object(wu, name, val)])
+                self.assertIn("[FAIL] 停止條件設定有誤", txt)
+                self.assertIn(name, txt)
+        txt = self.refused([mock.patch.object(wu, "TEST_STAGE", "QUICK"), mock.patch.object(wu, "TEMP_RATE_MAX", None)])
+        self.assertIn("TEMP_RATE_MAX 尚未設定", txt)
+        txt = self.refused([mock.patch.object(wu, "MAX_MINUTES", 5.0)])
+        self.assertIn("小於最少判定批數", txt)
 
     def test_no_offline_fit_on_robot(self):
         # 12/10 起溫度係數擬合只在分析端（analysis/analyze_run.py）：上機程式不做、不存
@@ -508,6 +751,7 @@ class MainOffline(unittest.TestCase):
         self.assertNotIn("temp_coef_fit", h)
         self.assertNotIn("溫度係數", s)
         self.assertEqual(self.aborts, [])
+        self.assertTrue(all(math.isnan(x) for x in h["history"][0]["rate"]))   # 1 批算不出速率（紀錄存 NaN）
 
 
 if __name__ == "__main__":

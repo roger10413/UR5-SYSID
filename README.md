@@ -69,7 +69,7 @@ robot/                                   上機腳本（會送指令給機械臂
   ur5_tap_test_record.py                 敲擊測試（只記錄、不送指令）：手臂靜止時輕敲工具，由餘振找手臂的固有頻率，並含離線分析函式
   ur5_home_pose.py                       診斷原點姿態檢查（預設只檢查、不移動）
   ur5_six_axis_ident.py                  六軸同時鑑別：六軸同步定速（B、Tc）與分頻速度調變（J），一次動作量六軸（只上機，不含分析）
-  ur5_six_axis_warmup.py                 六軸暖機：每批算 B30，穩定才停（每批的回歸用 analysis/lib）
+  ur5_six_axis_warmup.py                 六軸暖機：每批看溫度，J0～J2 溫升變慢才停（12/14 版尚未上機；判定與回歸用 analysis/lib）
   ur5_pick_place_ident.py                取放情境（機台上下料，六軸都動）：跑完只做動作檢查，規劃存 plan.json
   ur5_goto_pose.py                       自動換姿態：python robot/ur5_goto_pose.py UP | UP_J3 | SIX | DIAG（慢速 movej，先檢查轉動量與路徑高度，輸入 y 才動）
 tests/                                   離線測試（假 RTDE、封鎖網路）

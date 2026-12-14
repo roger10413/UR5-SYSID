@@ -11,7 +11,8 @@
   six_constvel_*：六軸定速 B、Tc（constvel_fit.analyze_constvel）
   six_velmod_*  ：六軸速度調變 J（velmod_fit.analyze_velmod，先扣名目重力；會在資料夾裡寫 *_gcomp.csv）
   pick_place_*  ：動作檢查、搬運段定速 B、Tc，MID／FULL 另做全週期回歸（pick_place_fit）
-  six_warmup_*  ：各批 B、B30、溫度，與當天溫度係數擬合（warmup_fit.temp_coef_report）
+  six_warmup_*  ：各批 B、B30、溫度、溫升速率，溫度停止條件在哪一批成立（舊紀錄是重播），
+                  與當天溫度係數擬合（warmup_fit.temp_coef_report）
 
 取放需要那次的規劃：讀上機時存的 plan.json；舊資料沒有就用上機程式目前的規劃函式重算，
 並核對 program.script 完全相同（不同就不分析，避免用錯站點）。這是本資料夾唯一會 import 上機程式的地方（只用規劃函式）。
@@ -128,16 +129,50 @@ def analyze_pick(run):
     return lines + ppf.summary_lines(res_t, res_f, windows)
 
 
+def warmup_rule(h):
+    """
+    暖機停止條件（看溫度）的設定：12/14 起的紀錄（stop_rule = temperature）用那次存的設定，
+    之前的紀錄（看 B30）用現在的預設值重播「如果當時用溫度判定，會在哪一批停」。
+    """
+    if h.get("stop_rule") == "temperature":
+        return dict(min_blocks=int(h["min_blocks"]), n_blocks=int(h["n_rate_blocks"]), rate_max=h["temp_rate_max"],
+                    joints=tuple(h.get("converge_joints", wf.CONVERGE_JOINTS)), min_seg=int(h.get("min_seg", wf.WARM_MIN_SEG)))
+    return dict(min_blocks=wf.WARM_MIN_BLOCKS, n_blocks=wf.RATE_BLOCKS, rate_max=wf.RATE_MAX,
+                joints=wf.CONVERGE_JOINTS, min_seg=wf.WARM_MIN_SEG)
+
+
 def analyze_warmup(run):
     with open(os.path.join(run, "warmup_history.json"), encoding="utf-8") as fh:
         h = json.load(fh)
     hist = h.get("history", [])
+    rule = warmup_rule(h)
+    fmt = lambda x: f"{x:+5.2f}" if x == x else f"{'—':>5}"           # NaN → —
     lines = [f"結果：{h.get('result', '？')}（{len(hist)} 批）",
              f"{'批':>3}{'分鐘':>7} | " + " ".join(f"{'B' + str(j):>6}" for j in range(6)) + " | "
-             + " ".join(f"{'B30_' + str(j):>6}" for j in range(6)) + " | " + " ".join(f"{'T' + str(j):>5}" for j in range(6))]
-    for r in hist:
+             + " ".join(f"{'B30_' + str(j):>6}" for j in range(6)) + " | " + " ".join(f"{'T' + str(j):>5}" for j in range(6))
+             + " | " + " ".join(f"{'dT' + str(j):>5}" for j in range(6))]
+    done_at, why = None, "沒有紀錄"
+    for k, r in enumerate(hist):
+        rates = wf.temp_rates(hist[:k + 1], rule["n_blocks"])
+        b30 = r.get("B30") or wf.compensate(r["B"], r["T"])
         lines.append(f"{r['block']:3d}{r['t_min']:7.1f} | " + " ".join(f"{b:6.2f}" for b in r["B"]) + " | "
-                     + " ".join(f"{b:6.2f}" for b in r["B30"]) + " | " + " ".join(f"{t:5.1f}" for t in r["T"]))
+                     + " ".join(f"{b:6.2f}" for b in b30) + " | " + " ".join(f"{t:5.1f}" for t in r["T"])
+                     + " | " + " ".join(fmt(x) for x in rates))
+        ok, why, _ = wf.temperature_settled(hist[:k + 1], **rule)
+        if ok and done_at is None:
+            done_at = k
+    rule_txt = (f"{'、'.join(f'J{j}' for j in rule['joints'])} 最近 {rule['n_blocks']} 批 |dT| < {rule['rate_max']:g} °C/10 分、"
+                f"至少 {rule['min_blocks']} 批")
+    if h.get("stop_rule") == "temperature":
+        src = "這次上機用的設定"
+    elif hist and "B30" not in hist[0]:
+        src = "12/14 起的停止條件重播（這次上機看的是原始 B；上表 B30 為離線換算）"
+    else:
+        src = "12/14 起的停止條件重播（這次上機看的是 B30）"
+    lines += [f"（dT：最近 {rule['n_blocks']} 批平均溫度的溫升速率 °C/10 分）",
+              f"溫度停止條件（{src}：{rule_txt}）："
+              + (f"第 {hist[done_at]['block']} 批（{hist[done_at]['t_min']:.1f} 分）判定完成" if done_at is not None
+                 else f"這 {len(hist)} 批內不會判定完成（最後一批：{why}）")]
     k_lines, _ = wf.temp_coef_report(hist)
     lines += ["", "當天暖機擬合的 B 溫度係數（暖機只升約 1～3 °C，擬合很粗）："] + k_lines
     return lines

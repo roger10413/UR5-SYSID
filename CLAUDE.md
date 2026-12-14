@@ -42,10 +42,11 @@ uv run --no-project --python 3.11 --with numpy --with pandas python -m unittest 
 ## 4. 目錄
 
 - `robot/`：上機腳本（會送指令給機械臂）。舊的單軸程式還含離線分析函式；六軸、暖機、取放三支（12/10 起）只負責上機，
-  跑完不做分析（取放只做動作檢查、暖機每批算 B30 決定停不停，這兩件事 import `analysis/lib/`）。
+  跑完不做分析（取放只做動作檢查、暖機每批看溫度決定停不停，這兩件事 import `analysis/lib/`）。
 - `analysis/lib/`：分析函式（`constvel_fit`、`velmod_fit`、`arm_model`、`warmup_fit`、`pick_place_fit`），**不得 import `robot/`**；
   和上機程式重複的常數由 `tests/test_analysis_lib.py` 逐一比對。改 `constvel_fit.analyze_constvel`、`warmup_fit.compensate`、
-  `pick_place_fit.run_check`／`trim_approach` 會改到上機時的判斷：要跑測試、3080 要 `git pull`；其他分析改動不用動上機程式。
+  `warmup_fit.temperature_settled`／`temp_rates`／`b30_spread`、`pick_place_fit.run_check`／`trim_approach` 會改到上機時的判斷：
+  要跑測試、3080 要 `git pull`；其他分析改動不用動上機程式。
 - `analysis/analyze_run.py`：上機資料夾的離線分析（取代以前上機程式跑完印的結果），`python analysis/analyze_run.py <資料夾>`。
 - `tests/`：離線測試（假 RTDE、封鎖網路）。
 - `analysis/<日期>/`：各次上機的分析；`analysis/six_axis/` 是六軸模擬。

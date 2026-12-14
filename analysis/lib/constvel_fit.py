@@ -8,7 +8,8 @@ analyze_angle_window、combine_directions 原在 ur5_j3_const_velocity_ident.py�
 window_bounds、analyze_constvel、summary_lines 原在 ur5_six_axis_ident.py。算式一字未改。
 
 ★ 這個資料夾（analysis/lib/）只放離線分析：不連線、不送指令。上機程式（robot/）只在跑的當下需要時 import：
-  - ur5_six_axis_warmup.py：每批的定速回歸（constvel_fit.analyze_constvel）與 B30 換算（warmup_fit.compensate）
+  - ur5_six_axis_warmup.py：每批的定速回歸（constvel_fit.analyze_constvel）、B30 換算（warmup_fit.compensate）、
+    暖機完成判定（warmup_fit.temperature_settled、temp_rates）與 B30 變化紀錄（warmup_fit.b30_spread）
   - ur5_pick_place_ident.py：跑完的動作檢查（pick_place_fit.trim_approach、run_check）
   改這幾個函式會改到上機時的判斷：要跑 tests/，3080 也要 git pull。其他函式只有分析端用。
   本資料夾不得 import robot/ 的程式；和上機程式重複的常數由 tests/test_analysis_lib.py 逐一比對。

@@ -3,8 +3,9 @@
 用今天 4 輪六軸定速（09:05 冷機、10:10、10:24、10:37），每輪切成升速趟、降速趟兩半，
 每半只取暖機程式用的速度（0.05～0.20），當成一批「暖機批」，用暖機程式的 block_result 算六軸 B。
 1. 只用 0.05～0.20 算的 B 和全部 9 檔算的 B 差多少（暖機批的 B 是否代表鑑別結果）。
-2. 熱機後（後三輪 6 個半輪）相鄰半輪之間 B 的差異 = 批與批之間的雜訊，用來定 B_STABLE_FRAC。
-3. 把 8 個半輪依時間餵給 is_converged，看會在哪一批判定暖機完成。
+2. 熱機後（後三輪 6 個半輪）相鄰半輪之間 B 的差異 = 批與批之間的雜訊，用來定 B_STABLE_FRAC
+   （11/30～12/10 的停止條件；12/14 起暖機改看溫度，這組常數留在 warmup_fit.B30_STABLE_FRAC 供重播）。
+3. 把 4 個整輪依時間餵給舊的停止條件（warmup_fit.b30_converged，即當時的 is_converged），看會在哪一輪判定暖機完成。
 """
 import os, sys, glob
 from datetime import datetime
@@ -17,6 +18,7 @@ import ur5_six_axis_ident as six  # noqa: E402
 import ur5_six_axis_warmup as wu  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # 分析函式（analysis/lib）
 import constvel_fit as cf  # noqa: E402
+import warmup_fit as wf  # noqa: E402  11/30 版的 B30 判定（12/14 起上機改看溫度，舊規則留在 lib 供重播）
 
 D = r"F:\cluade_code\ur5\data_1126\SIX"
 OUT = r"F:\cluade_code\ur5\analysis_1126\warmup_blocks"; os.makedirs(OUT, exist_ok=True)
@@ -76,9 +78,9 @@ if __name__ == "__main__":
     print("   熱機後三批 spread  " + "  ".join(f"J{j} {(w[:, j].max() - w[:, j].min()) / w[:, j].mean() * 100:.1f}%" for j in range(6)))
     print("   冷機 → 熱機平均    " + "  ".join(f"J{j} {(Bs[0, j] / w[:, j].mean() - 1) * 100:+.0f}%" for j in range(6)))
 
-    print(f"\n4. 整輪依時間餵給 is_converged（11/30 版：看 B30；判定軸 {wu.CONVERGE_JOINTS}，最少批數設 0）")
+    print(f"\n4. 整輪依時間餵給 11/30 版的判定（看 B30；warmup_fit.b30_converged；判定軸 {wu.CONVERGE_JOINTS}，最少批數設 0）")
     hist = []
     for p, s in zip(runs, sub):
         hist.append(s)
-        ok, why, sp = wu.is_converged(hist, min_blocks=0)
+        ok, why, sp = wf.b30_converged(hist, min_blocks=0)
         print(f"  {os.path.basename(p)[-10:-6]}  {'完成' if ok else '    '}  {why}")
