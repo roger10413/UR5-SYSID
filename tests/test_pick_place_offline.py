@@ -9,7 +9,8 @@
 3. URScript：只含 ASCII、movej/movel 數量。
 4. 名目剛體模型 = 模擬用的 Newton-Euler 扣掉轉子。
 5. 模擬取放（剛體 + 已知摩擦）：搬運段定速分析算回 B、Tc；各速度檔的摩擦力矩 τ_f（friction_levels）等於 B·|qd| + Tc，
-   配對依時間、只有單一方向的檔不列；文字結果 B 只列 J0；全週期回歸算回 B、Tc、轉子。
+   配對依時間、只有單一方向的檔不列；少一段時配同一循環相鄰的那段、相隔太久的不配（12/14）；
+   文字結果 B 只列 J0、速度印目標速度、每檔 2 對印兩對的差（不印 ±0.000）；全週期回歸算回 B、Tc、轉子。
 """
 import math
 import os
@@ -256,6 +257,49 @@ class SimPickPlace(unittest.TestCase):
         self.assertEqual(ppf.friction_levels([]), [])
         swapped = [seg(0.10, 5.0, 10.0), seg(-0.10, -3.0, 1.0), seg(0.10, 7.0, 0.0), seg(-0.10, -5.0, 11.0)]
         self.assertAlmostEqual(ppf.friction_levels(swapped)[0]["se"], 0.0)  # 依時間配對：(7+3)/2、(5+5)/2
+
+    def test_friction_levels_pairing_missing_segment(self):
+        """
+        同一檔升速、降速各跑一次（相隔幾分鐘），兩次之間兩個方向一起變的電流（共模）不同：少了一段時，
+        剩下的要配同一循環相鄰的那段，不能跨到另一次（依序第 k 配第 k 會配錯）；相隔太久的不配。
+        """
+        seg = lambda v, tau, t0: dict(v=v, d=1 if v > 0 else -1, qd_mean=v, tau_mean=tau, n=50, t0=t0)
+        full = [seg(0.10, 5.0, 0.0), seg(-0.10, -3.0, 20.0),               # 第一次：共模 +1.0、τ_f = 4.0
+                seg(0.10, 5.4, 300.0), seg(-0.10, -2.6, 320.0)]            # 第二次（5 分鐘後）：共模 +1.4、τ_f = 4.0
+        lv = ppf.friction_levels(full)
+        self.assertEqual(lv[0]["n"], 2)
+        self.assertAlmostEqual(lv[0]["tauf"], 4.0)
+        self.assertAlmostEqual(lv[0]["spread"], 0.0)
+        for drop in range(4):                                              # 少任何一段：剩下那對仍是 4.0
+            with self.subTest(drop=drop):
+                lv = ppf.friction_levels([s for i, s in enumerate(full) if i != drop])
+                self.assertEqual(lv[0]["n"], 1)
+                self.assertAlmostEqual(lv[0]["tauf"], 4.0)
+                self.assertTrue(math.isnan(lv[0]["se"]))
+        rev = [seg(-0.10, -3.0, 0.0), seg(0.10, 5.0, 20.0),                # 去程是反轉的軸：反轉段在前
+               seg(-0.10, -2.6, 45.0), seg(0.10, 5.4, 65.0)]
+        lv = ppf.friction_levels(rev)
+        self.assertEqual(lv[0]["n"], 2)
+        self.assertAlmostEqual(lv[0]["tauf"], 4.0)
+        self.assertAlmostEqual(lv[0]["spread"], 0.0)
+        self.assertEqual(ppf.friction_levels([seg(0.10, 5.0, 0.0), seg(-0.10, -2.6, 320.0)]), [])   # 相隔 320 s：不配
+
+    def test_summary_level_format(self):
+        """各速度檔印目標速度；2 對印兩對的差（不印 ±，免得 ±0.000 看起來很準）；3 對以上印 ±；比別檔少的標對數。"""
+        lv = [dict(v=0.0096, speed=0.0113, tauf=1.510, se=0.0, spread=0.0, n=2),
+              dict(v=0.064, speed=0.065, tauf=1.755, se=0.004, spread=0.008, n=2),
+              dict(v=0.096, speed=0.097, tauf=1.861, se=float("nan"), spread=0.0, n=1)]
+        r0 = dict(Tc=1.0, sd_Tc=0.01, H=0.0, B=2.0, sd_B=0.1, n_pos=6, n_neg=6, v_range=(0.0096, 0.096), levels=lv)
+        win = [(0.0, 10.0)] + [None] * 5
+        lines = ppf.summary_lines({0: r0}, {}, win)
+        row = [l for l in lines[lines.index("") + 1:] if l.startswith("J0")][0]
+        self.assertIn("0.010: 1.510（差 0.000）", row)                    # 目標速度 0.0096（不是 actual_qd 的 0.011）
+        self.assertIn("0.064: 1.755（差 0.008）", row)
+        self.assertIn("0.096: 1.861（只有 1 對）", row)
+        self.assertNotIn("±", row)
+        lines = ppf.summary_lines({0: dict(r0, levels=[dict(v=0.05, speed=0.05, tauf=2.0, se=0.01, spread=0.03, n=3)])},
+                                  {}, win)
+        self.assertIn("0.050: 2.000±0.010", [l for l in lines[lines.index("") + 1:] if l.startswith("J0")][0])
 
     def test_summary(self):
         """表格六軸都列 Tc、B 只列 J0（其他軸「—」，放在參考一行）；下面每軸一行各速度的 τ_f。"""

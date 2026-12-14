@@ -7,7 +7,9 @@
    τ02 = Tc + 0.02·B（重力、科氏力在正反相減時消掉）；摩擦曲線每一檔都等於 Tc + B·v。
 2. 溫度換算：X30 公式；k = 0 原樣；k ≠ 0 但溫度讀不到 → NaN；溫度欄 0 °C、空白、None 都當成讀不到。
 3. 係數一致：B 的 J0～J2 和暖機程式 B_TEMP_COEF 相同；TEMP_MIN_VALID_C 相同；FIT_SPEEDS = 暖機的速度。
-4. 哪幾次算數：暖機完成後 ✓、達最長時間 ✓、當天已動 30 分鐘 ✓、冷機 ✗、暖機停止 ✗、health_notes 排除 ✗、段數不足 ✗。
+4. 哪幾次算數：暖機完成後 ✓、達最長時間 ✓、當天已動 30 分鐘 ✓、冷機 ✗、暖機停止 ✗、health_notes 排除 ✗、段數不足 ✗；
+   12/14 起只看最近一次暖機（上午完成、下午中止 ✗）、暖機後中間隔太久 ✗（午休）、從暖機結束算起、
+   當天有暖機紀錄就不用舊規則；analysis 底下的分析輸出不算上機紀錄；暖機結束時間 = 開始 + 最後一批 t_min。
 5. 基準與 MDC：t 表；基準 ≥ 3 天用跨天標準差；< 3 天用同日重複估下限；基準以後超出 MDC 才標記。
 6. 端對端（假的資料根目錄，兩天、四次）：輸出資料夾與各檔；第二次用快取不重算；CSV 改了會重算；
    health_notes 的 robot 讓不同手臂分開算；格式錯的 health_notes 直接報錯。
@@ -20,12 +22,13 @@ import io
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 import contextlib
 import importlib.util
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -254,6 +257,66 @@ class Eligibility(unittest.TestCase):
         short = {day: [datetime(2026, 12, 10, 9, 45), r["t0"]]}             # 只早 15 分鐘、沒有暖機程式 → 不算
         self.assertFalse(hi.eligibility(r, [], short, {})[0])
         self.assertEqual(hi.eligibility(r, warm_ok, logs, {"exclude": [r["run_id"]]}), (False, "health_notes 排除"))
+
+    def test_most_recent_warmup_and_idle_gap(self):
+        """
+        12/14 起：只看這次之前最近一次暖機，暖機結束後中間不能隔太久（午休關機）；當天有暖機紀錄就不用舊規則。
+        仿 12/10：上午 10:49 暖機完成（9 分鐘）→ 11:00 FULL → 11:15 取放 → 午休 → 下午……
+        """
+        T = lambda hm: datetime.strptime(f"20261210 {hm}", "%Y%m%d %H:%M")
+        am = dict(t0=T("10:49"), t_end=T("10:58"), result="暖機完成")
+        pm_abort = dict(t0=T("14:19"), t_end=T("14:30"), result="中止（Ctrl+C）")
+        pm_ok = dict(t0=T("14:19"), t_end=T("15:05"), result="暖機完成")          # 第三版冷機開始，46 分鐘
+        r_am, r_pm = run("20261210", "11:00"), run("20261210", "15:08")
+        day = r_am["t0"].date()
+        logs = {day: [T("10:44"), T("10:49"), T("11:00"), T("11:14"), T("11:15"), T("14:19"), T("15:08")]}
+        self.assertEqual(hi.eligibility(r_am, [am], logs, {}), (True, "暖機後"))
+        ok, why = hi.eligibility(r_pm, [am, pm_abort], logs, {})       # 下午暖機中止：不能因為上午完成就算
+        self.assertFalse(ok); self.assertIn("暖機未完成（中止（Ctrl+C））", why)
+        ok, why = hi.eligibility(r_pm, [am], logs, {})                  # 下午沒暖機就跑：中間午休隔了 3 小時
+        self.assertFalse(ok); self.assertIn("暖機後中間隔了", why)
+        self.assertEqual(hi.eligibility(r_pm, [am, pm_ok], logs, {}), (True, "暖機後"))   # 從暖機「結束」算起
+        no_end = dict(pm_ok); del no_end["t_end"]                        # 沒有結束時間：從開始算，46 分鐘 > 30
+        self.assertFalse(hi.eligibility(r_pm, [am, no_end], logs, {})[0])
+        # 暖機後一直有在量（相鄰紀錄 ≤ 30 分），50 分鐘後的 FULL 仍算
+        r_late = run("20261210", "11:50")
+        busy = {day: logs[day][:5] + [T("11:30"), T("11:50")]}
+        self.assertEqual(hi.eligibility(r_late, [am], busy, {}), (True, "暖機後"))
+        # 當天有暖機紀錄、但這次在第一次暖機之前：不用舊規則（就算當天已動 60 分鐘）
+        r_early = run("20261210", "10:40")
+        early_logs = {day: [T("09:40"), T("10:10"), T("10:40")]}
+        self.assertEqual(hi.eligibility(r_early, [am], early_logs, {}), (False, "冷機（前面沒有暖機）"))
+
+    def test_log_times_skip_analysis_folders(self):
+        """analysis 底下的分析輸出（例如午休時跑的分析）不算上機紀錄，免得把午休的空檔補起來。"""
+        root = tempfile.mkdtemp()
+        try:
+            for p in (("data_1210", "SIX", "six_constvel_six_p130_full_20261210_110000"),
+                      ("data_1210", "analysis", "pick_vs_six_20261210_123000"),
+                      ("data_1210", "PICK", "pick_place_p130_full_20261210_111525")):
+                os.makedirs(os.path.join(root, *p))
+            got = hi.log_times(root)
+            self.assertEqual(sorted(t.strftime("%H:%M") for t in got[date(2026, 12, 10)]), ["11:00", "11:15"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_find_warmups_end_time(self):
+        """暖機結束時間 = 資料夾時間 + 最後一批 t_min；沒有批或讀不到 → 等於開始時間。"""
+        root = tempfile.mkdtemp()
+        try:
+            cases = (("six_warmup_full_20261210_141915", dict(result="暖機完成", history=[dict(t_min=2.3), dict(t_min=46.5)])),
+                     ("six_warmup_full_20261210_160000", dict(result="中止（第 1 批 timeout）", history=[])))
+            for name, h in cases:
+                d = os.path.join(root, "data_1210", "WARMUP", name)
+                os.makedirs(d)
+                with open(os.path.join(d, "warmup_history.json"), "w", encoding="utf-8") as fh:
+                    json.dump(h, fh, ensure_ascii=False)
+            w = hi.find_warmups(root)
+            self.assertEqual([x["result"] for x in w], ["暖機完成", "中止（第 1 批 timeout）"])
+            self.assertEqual(w[0]["t_end"], datetime(2026, 12, 10, 14, 19, 15) + timedelta(minutes=46.5))
+            self.assertEqual(w[1]["t_end"], w[1]["t0"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def daily_rows(spec):

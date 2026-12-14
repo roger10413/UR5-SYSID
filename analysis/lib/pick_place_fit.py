@@ -14,6 +14,7 @@
 """
 
 import math
+from itertools import permutations
 
 import numpy as np
 
@@ -26,18 +27,41 @@ FULL_CYCLE_VMIN = 0.01        # 全週期回歸只用 |qd| 大於此值的樣本
 
 # 取放的指標（12/14 起）：各速度的摩擦力矩 τ_f（friction_levels，直接量、不回歸）與 Tc；B 只有 J0 當指標。
 # J1～J5 跟著 J0 一起動（J1、J3、J4 速度為 J0 的約 0.32 倍，J2 約 0.4 倍，J5 約 0.6 倍；J0 受混疊限制最快 0.30），
-# B·Δv 在總力矩中佔比小，斜率 B 會把力矩的小差異放大 3～8 倍；六軸定速自己在低速段算的 B 各次之間也差 6～10%（J1、J5）。
-# 12/10 同一個速度直接比 τ_f，取放和六軸差值穩定得多，B 卻在部分軸差到 30～41%（如 J4）。
+# B·Δv 在總力矩中佔比小，斜率 B 會把力矩的小差異放大 3～8 倍；六軸定速自己在低速段算的 B，
+# 9 次量測（11/26～12/10，不含冷機那次）的變異係數 4～11%（J1 9.5%、J5 10.9%），Tc 只有 0.7～2.1%。
+# 12/10（有前後六軸夾住的 2 次）：同一個速度直接比 τ_f，取放和六軸差平均 0.3～1.4%（92 檔有 83 檔在 ±2% 內）；
+# 同一速度範圍回歸的 B 卻差 J4 +22～41%、J3 +10～13%，其他軸在 15% 以內。
 B_JOINTS = (0,)
+PAIR_MAX_GAP_S = 120.0        # 正、反轉段相隔超過這個秒數就不配對（12/10 同一循環的去程、回程相隔 8～34 s）
 
 
-def friction_levels(segs, rel_tol=0.01):
+def _pair_by_time(sp, sn, max_gap_s=PAIR_MAX_GAP_S):
+    """
+    同一速度檔的正、反轉段一對一配對：取總時間差最小的配法（= 同一循環相鄰的去程、回程），相隔超過 max_gap_s 的丟掉。
+    資料完整時等於依時間第 k 個配第 k 個；少了一段時不會跨到別的循環（同一檔升速、降速各跑一次，可能相隔幾分鐘，
+    兩個方向一起變的電流在那段時間內不會抵銷）。回傳 [(正轉段, 反轉段)]，依正轉段時間排序。
+    """
+    if not sp or not sn:
+        return []
+    a, b = (sp, sn) if len(sp) <= len(sn) else (sn, sp)
+    best, best_cost = None, math.inf
+    for perm in permutations(range(len(b)), len(a)):       # 每檔每方向只有幾段，窮舉即可
+        cost = sum(abs(a[i]["t0"] - b[k]["t0"]) for i, k in enumerate(perm))
+        if cost < best_cost:
+            best, best_cost = perm, cost
+    pairs = [(a[i], b[k]) if a is sp else (b[k], a[i]) for i, k in enumerate(best)]
+    return sorted((p for p in pairs if abs(p[0]["t0"] - p[1]["t0"]) <= max_gap_s), key=lambda p: p[0]["t0"])
+
+
+def friction_levels(segs, rel_tol=0.01, max_gap_s=PAIR_MAX_GAP_S):
     """
     各速度檔的摩擦力矩（直接量、不回歸）：目標速度 |v| 相對差 < rel_tol 的定速段算同一檔，
-    依時間先後第 k 個正轉段配第 k 個反轉段，τ_f = (τ₊ − τ₋)/2。
+    正、反轉段依時間一對一配對（_pair_by_time），τ_f = (τ₊ − τ₋)/2。
     兩個方向在窗口內走的是同一條關節空間直線，窗口平均的重力保持力矩相同，相減就抵銷（同 analyze_transfer 的 H̄）。
-    回傳 [dict(v=目標速度, speed=配對段 |實際速度| 平均, tauf, se, n=配對數)]，依速度排序；只有單一方向的檔不列。
-    se = 配對間標準差 ÷ √配對數（只有 1 對 → NaN）。
+    回傳 [dict(v=目標速度, speed=配對段 |actual_qd| 平均, tauf, se, spread, n=配對數)]，依速度排序；配不到對的檔不列。
+    se = 配對間標準差 ÷ √配對數（只有 1 對 → NaN；2 對時自由度只有 1，se = 兩對的差 / 2）；spread = 各對最大 − 最小。
+    比較、查表、顯示一律用目標速度 v：RTDE 的 actual_qd 平均在低速偏高（12/10 取放 0.01 rad/s 檔 +5～18%），
+    而窗口內 Δq/Δt 和目標速度差不到 0.05%。speed 只留作紀錄。
     """
     groups = []
     for s in sorted(segs, key=lambda s: abs(s["v"])):
@@ -49,13 +73,16 @@ def friction_levels(segs, rel_tol=0.01):
     for _, g in groups:
         sp = sorted((s for s in g if s["d"] > 0), key=lambda s: s["t0"])
         sn = sorted((s for s in g if s["d"] < 0), key=lambda s: s["t0"])
-        m = min(len(sp), len(sn))
+        pairs = _pair_by_time(sp, sn, max_gap_s)
+        m = len(pairs)
         if m == 0:
             continue
-        tf = np.array([0.5 * (a["tau_mean"] - b["tau_mean"]) for a, b in zip(sp[:m], sn[:m])])
-        out.append(dict(v=float(np.mean([abs(s["v"]) for s in sp[:m] + sn[:m]])),
-                        speed=float(np.mean([abs(s["qd_mean"]) for s in sp[:m] + sn[:m]])),
-                        tauf=float(tf.mean()), se=float(tf.std(ddof=1) / math.sqrt(m)) if m > 1 else float("nan"), n=m))
+        used = [s for p in pairs for s in p]
+        tf = np.array([0.5 * (a["tau_mean"] - b["tau_mean"]) for a, b in pairs])
+        out.append(dict(v=float(np.mean([abs(s["v"]) for s in used])),
+                        speed=float(np.mean([abs(s["qd_mean"]) for s in used])),
+                        tauf=float(tf.mean()), se=float(tf.std(ddof=1) / math.sqrt(m)) if m > 1 else float("nan"),
+                        spread=float(tf.max() - tf.min()), n=m))
     return out
 
 
@@ -233,10 +260,20 @@ def _pm(x, se, nd=3):
     return f"{x:.{nd}f}" + (f"±{se:.{nd}f}" if math.isfinite(se) else "")
 
 
+def _level_str(x, n_max):
+    """一個速度檔：目標速度與 τ_f。2 對只印兩對的差（自由度 1，不印標準誤，免得 ±0.000 看起來很準）；3 對以上印 ± 標準誤。"""
+    s = f"{x['v']:.3f}: " + (_pm(x["tauf"], x["se"]) if x["n"] >= 3 else f"{x['tauf']:.3f}")
+    if x["n"] == 2:
+        s += f"（差 {x['spread']:.3f}）"
+    if x["n"] < n_max:
+        s += f"（只有 {x['n']} 對）"
+    return s
+
+
 def summary_lines(res_t, res_f, windows, b_joints=B_JOINTS):
     """
     取放的文字結果：搬運段 Tc（六軸都列）、B（只列 b_joints，其他軸放在「參考」一行），
-    再列各速度檔的摩擦力矩 τ_f（健康指標用這個和 Tc，和取放自己的基準比）。
+    再列各速度檔的摩擦力矩 τ_f（健康指標用這個和 Tc，和取放自己的基準比）。速度一律印目標速度（見 friction_levels）。
     """
     lines = ["搬運段定速分析（主要結果；± 為以段為點的回歸標準差）",
              f"{'軸':>3}{'窗口 [deg]':>20}{'Tc':>8}{'±':>7}{'H̄':>8}{'B':>9}{'±':>7}{'段數(正/反)':>12}{'速度範圍 [rad/s]':>18}"]
@@ -260,9 +297,11 @@ def summary_lines(res_t, res_f, windows, b_joints=B_JOINTS):
     for j in range(6):
         lv = res_t.get(j, {}).get("levels") or []
         if lv:
-            lv_lines.append(f"J{j}  " + "  ".join(f"{x['speed']:.3f}: {_pm(x['tauf'], x['se'])}" for x in lv))
+            n_max = max(x["n"] for x in lv)
+            lv_lines.append(f"J{j}  " + "  ".join(_level_str(x, n_max) for x in lv))
     if lv_lines:
-        lines += ["", "各速度的摩擦力矩 τ_f = (τ₊ − τ₋)/2 [N·m]（直接量、不回歸；格式「實際速度 [rad/s]: τ_f ± 標準誤」）"] + lv_lines
+        lines += ["", "各速度的摩擦力矩 τ_f = (τ₊ − τ₋)/2 [N·m]（直接量、不回歸；格式「目標速度 [rad/s]: τ_f」，"
+                  "每檔 2 對時括號是兩對的差、3 對以上為 ± 標準誤）"] + lv_lines
     if res_f:
         lines += ["", "全週期回歸（參考；扣名目剛體模型，tau = J_r·qdd + B·qd + Tc·sign(qd) + 重力修正）",
                   f"{'軸':>3}{'J_r':>9}{'±':>7}{'B':>9}{'±':>7}{'Tc':>8}{'±':>7}{'樣本':>8}{'rms':>8}"]

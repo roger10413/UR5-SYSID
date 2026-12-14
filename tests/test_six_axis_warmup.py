@@ -8,15 +8,18 @@
 3. 溫度換算 B30（只記錄）。
 4. 停止判定（12/14 起看溫度，warmup_fit.temperature_settled）：最少批數、速率算式、門檻邊界、升溫／降溫都未完成、
    只看 J0～J2、溫度或時刻缺值、批不完整、門檻設定錯誤都當未完成；11/30、12/10 上午、12/10 下午實際暖機重播
-   （舊規則都在第 4 批判定完成，新規則不會）；熱機開始溫升先慢後快（所以至少 6 批）；指數接近平衡的冷機在 40～48 分判定。
+   （舊規則都在第 4 批判定完成，新規則不會）；熱機開始溫升先慢後快（所以至少 6 批）；指數接近平衡的冷機
+   （整批平均溫度，同上機）在 40～48 分判定；讀值約 0.1 °C 才更新一次（階梯）時判定仍在離平衡 1 °C 以內。
 5. 舊規則（11/30～12/10 看 B30，warmup_fit.b30_converged）：留給 11/26 的分析重播，算式不變。
 6. 當天溫度係數擬合（analysis/lib/warmup_fit；含 sd 極小時不丟例外）。
 7. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
 8. main() 端對端（假的 RtdeLogger、假時鐘：每批 140 秒、不送指令、禁止網路）：溫度不變時第 MIN_BLOCKS 批判定完成並寫出紀錄；
-   溫度先升後平時在第 8 批判定完成；溫度一直升時跑到 MAX_MINUTES，結果以「達最長時間」開頭（健康指標認得）；
-   Ctrl+C 仍送 stopj 並寫出紀錄；上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
+   溫度先升後平時在第 8 批判定完成；溫度一直升時「再跑一批會超過 MAX_MINUTES」就停，結果以「達最長時間」開頭
+   （健康指標認得），每批比預估慢時看實際經過的時間停、不超過 MAX_MINUTES；
+   Ctrl+C 仍送 stopj 並寫出紀錄；Ctrl+C 以外的例外（等待或每批分析出錯）也送 stopj、寫紀錄、logger 都 stop，例外照樣丟出；
+   上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
    溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前幾批正常、最後一批只有一筆溫度
-   有問題時先停、不判定完成（檢查順序）；溫度設定或停止條件設定錯誤時拒絕執行。
+   有問題時先停、不判定完成（檢查順序）；溫度設定或停止條件設定錯誤（含超過上限、最長時間內跑不到最少批數）時拒絕執行。
    每個 RtdeLogger 最後都要 stop。
 """
 
@@ -168,7 +171,20 @@ class TempSettled(unittest.TestCase):
     def test_settings(self):
         self.assertEqual((wu.MIN_BLOCKS, wu.N_RATE_BLOCKS, wu.TEMP_RATE_MAX, tuple(wu.CONVERGE_JOINTS)), (6, 3, 0.3, (0, 1, 2)))
         self.assertEqual(wu.MAX_MINUTES, 90.0)
+        self.assertEqual((wu.TEMP_RATE_MAX_LIMIT, wu.MAX_MINUTES_LIMIT), (1.0, 120.0))
         self.assertEqual(wu.stop_rule_problems(), [])
+        with mock.patch.object(wu, "TEMP_RATE_MAX", 1.0), mock.patch.object(wu, "MAX_MINUTES", 120.0):
+            self.assertEqual(wu.stop_rule_problems(), [])                # 上限本身可以
+
+    def test_max_blocks_within(self):
+        """90 分鐘、每批動作 136.8 s + 3 s：第 k 批結束時再跑一批會超過就不送 → 38 批（最後一批約 88.5 分結束）。"""
+        t_b = six.estimate_total_time(six.plan_constvel(wu.BLOCK_SPEEDS, Q0), Q0, "CONSTVEL", Q0)
+        n = wu.max_blocks_within(90.0, t_b)
+        self.assertEqual(n, 38)
+        self.assertLessEqual(n * (t_b + wu.BLOCK_OVERHEAD_S) / 60.0, 90.0)
+        self.assertGreater((n + 1) * (t_b + wu.BLOCK_OVERHEAD_S) / 60.0, 90.0)
+        self.assertEqual(wu.max_blocks_within(13.0, t_b), 5)                # 13 分鐘跑不到 6 批（main 會拒絕）
+        self.assertEqual(wu.max_blocks_within(1.0, t_b), 1)                 # 至少 1
 
     def test_min_blocks(self):
         ok, why, rates = wu.is_warm(flat(self.N - 1))
@@ -287,8 +303,8 @@ class TempSettled(unittest.TestCase):
 
     def test_lag_phase_needs_min_blocks(self):
         """
-        熱機開始時溫升先慢後快：12/10 上午第 3 批三軸速率都 < 0.3（最少批數若是 3，第 3 批、7 分鐘就判定完成），
-        第 4 批又升到 J0 +0.44、J2 +0.49 —— 所以最少 6 批。
+        熱機開始時溫升先慢後快，加上讀值約變 0.1 °C 才更新（J1 前兩批讀值根本沒動）：12/10 上午第 3 批三軸速率都 < 0.3
+        （最少批數若是 3，第 3 批、7 分鐘就判定完成），第 4 批又升到 J0 +0.44、J2 +0.49 —— 所以最少 6 批。
         """
         ok, why, r = wf.temperature_settled(H1210_AM[:3], min_blocks=3)
         self.assertTrue(ok, why)
@@ -298,16 +314,36 @@ class TempSettled(unittest.TestCase):
 
     def test_exponential_approach(self):
         """
-        冷機開始（指數接近平衡，時間常數 25 分、共升 4 °C，類似 12/10 下午）：約 44 分判定完成，
+        冷機開始（指數接近平衡，時間常數 25 分、共升 4 °C，類似 12/10 下午）：每批用整批的平均溫度（同上機的
+        block_temperatures；比批結束的瞬時溫度落後約半批）→ 約 47 分判定完成（用瞬時溫度是約 44 分），
         判定時離平衡 < 0.75 °C，前一批還沒完成。
         """
         tau, rise = 25.0, 4.0
-        temps = [30.0 - rise * math.exp(-DT * (k + 1) / tau) for k in range(40)]
+        temps = [30.0 - rise * (tau / DT) * (math.exp(-DT * k / tau) - math.exp(-DT * (k + 1) / tau)) for k in range(40)]
         h = thist(*temps)
         k = next(i for i in range(len(h)) if wu.is_warm(h[:i + 1])[0])
         self.assertTrue(40.0 < h[k]["t_min"] < 48.0, h[k]["t_min"])
+        self.assertAlmostEqual(h[k]["t_min"], 20 * DT)                      # 第 20 批、46.7 分
         self.assertLess(30.0 - temps[k], 0.75)
         self.assertFalse(wu.is_warm(h[:k])[0])
+
+    def test_stepped_readings(self):
+        """
+        真機溫度讀值約變 0.1 °C 才更新一次（12/10：相鄰平台差 0.11～0.13 °C，溫升慢時平台 6～7 分鐘），
+        3 批窗口算出的速率會跳。冷機開始（τ 25 分、共升 4 °C）、讀值 0.12 °C 一階、24 種起始相位，每秒一點、整批平均：
+        都在最少批數之後判定，判定時真實溫度離平衡 < 1 °C（模擬約 0.62～0.75 °C；平滑讀值 0.62 °C）。
+        """
+        tau, rise, step, nb = 25.0, 4.0, 0.12, 40
+        n = int(round(nb * DT * 60.0))
+        true = 30.0 - rise * np.exp(-((np.arange(n) + 0.5) / 60.0) / tau)     # 每秒一點
+        for phase in np.linspace(0.0, step, 24, endpoint=False):
+            with self.subTest(phase=round(float(phase), 3)):
+                shown = phase + step * np.floor((true - phase) / step)          # 讀值：跨過一階才更新
+                h = thist(*[float(x) for x in shown.reshape(nb, -1).mean(axis=1)])
+                k = next((i for i in range(nb) if wu.is_warm(h[:i + 1])[0]), None)
+                self.assertIsNotNone(k)
+                self.assertGreaterEqual(k + 1, wu.MIN_BLOCKS)
+                self.assertLess(rise * math.exp(-h[k]["t_min"] / tau), 1.0, h[k]["t_min"])
 
 
 class LegacyB30(unittest.TestCase):
@@ -615,9 +651,13 @@ class MainOffline(unittest.TestCase):
         self.assertEqual(self.aborts, [])
 
     def test_rising_runs_to_max_minutes(self):
-        """溫度一直升（每批 +0.2 °C）：不判定完成，跑到 MAX_MINUTES 停止；結果以「達最長時間」開頭（健康指標認得）。"""
+        """
+        溫度一直升（每批 +0.2 °C）：不判定完成，再跑一批會超過 MAX_MINUTES 就停（20 分鐘、每批 140 秒 → 8 批、18.7 分）；
+        結果以「達最長時間」開頭（健康指標認得）。以前用 ceil(20 分 / 預估) = 9 批，實際跑到 21 分。
+        """
         t_block = six.estimate_total_time(six.plan_constvel(wu.BLOCK_SPEEDS, Q0), Q0, "CONSTVEL", Q0)
-        n = int(math.ceil(20.0 * 60.0 / t_block))
+        n = wu.max_blocks_within(20.0, t_block)
+        self.assertEqual(n, 8)
         self.assertGreater(n, wu.MIN_BLOCKS)
         seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(n)]
         d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 20.0),
@@ -626,9 +666,63 @@ class MainOffline(unittest.TestCase):
         self.assertTrue(h["result"].startswith(hi.WARM_OK))
         self.assertEqual(len(h["history"]), n)
         self.assertEqual(len(self.sent), n)
+        self.assertLessEqual(h["history"][-1]["t_min"], 20.0)
         self.assertEqual(self.aborts, [])
         self.assertEqual(h["max_minutes"], 20.0)
         self.assertGreater(h["history"][-1]["rate"][0], 0.8)
+
+    def test_slow_blocks_stop_by_wall_time(self):
+        """
+        每批比預估慢（假時鐘每批 210 秒）：看實際經過的時間，第 5 批（17.5 分）結束時再跑一批會到 21 分 > 20 分就停，
+        不會照預估的最多 8 批跑到 28 分。
+        """
+        seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(8)]
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 20.0),
+                                               mock.patch.object(wu, "time", FakeClock(step=210.0)),
+                                               mock.patch.object(FakeLogger, "src_seq", seq)])
+        self.assertEqual(h["result"], "達最長時間 20 分鐘，溫度未穩定")
+        self.assertEqual(len(h["history"]), 5)
+        self.assertEqual(len(self.sent), 5)
+        self.assertAlmostEqual(h["history"][-1]["t_min"], 17.5)
+        self.assertEqual(self.aborts, [])
+
+    def test_other_exception_still_aborts_and_logs(self):
+        """
+        送出指令後發生 Ctrl+C 以外的例外（第 2 批等待動作時、或第 2 批跑完分析時出錯）：仍送 stopj、寫出紀錄
+        （結果「中止（例外）」）、每個 logger 都 stop，例外照樣往外丟。程式第 1 道防線是 except BaseException。
+        """
+        real_block_result = wu.block_result
+        for where in ("wait", "analysis"):
+            with self.subTest(where=where):
+                calls = []
+
+                def wait(*a, **k):
+                    calls.append(1)
+                    if where == "wait" and len(calls) == 2:
+                        raise RuntimeError("假的等待錯誤")
+                    return "done", None, None
+
+                def block_result(path, *a, **k):
+                    if where == "analysis" and len(calls) == 2:
+                        raise RuntimeError("假的分析錯誤")
+                    return real_block_result(path, *a, **k)
+
+                out = tempfile.mkdtemp(dir=self.tmp)
+                with contextlib.ExitStack() as st:
+                    for p in self.patches("FULL", out, wait, [mock.patch.object(wu, "block_result", block_result)]):
+                        st.enter_context(p)
+                    st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    with self.assertRaises(RuntimeError):
+                        wu.main()
+                self.assertEqual(len(self.sent), 2)
+                self.assertEqual(len(self.aborts), 1)                       # 有送 stopj
+                self.assertTrue(FakeLogger.instances and all(lg.stopped for lg in FakeLogger.instances))
+                runs = os.listdir(out)
+                self.assertEqual(len(runs), 1)
+                with open(os.path.join(out, runs[0], "warmup_history.json"), encoding="utf-8") as fh:
+                    h = json.load(fh)
+                self.assertEqual(h["result"], "中止（例外）")
+                self.assertEqual(len(h["history"]), 1)
 
     def test_ctrl_c_still_aborts_and_logs(self):
         calls = []
@@ -728,9 +822,13 @@ class MainOffline(unittest.TestCase):
     def test_bad_stop_rule_settings_refuse(self):
         """停止條件設定錯了暖機永遠判定不了完成（或算不出最多幾批）：一律拒絕執行（預設拒絕），QUICK 也一樣。"""
         cases = [("TEMP_RATE_MAX", None), ("TEMP_RATE_MAX", 0), ("TEMP_RATE_MAX", -0.3), ("TEMP_RATE_MAX", float("nan")),
-                 ("TEMP_RATE_MAX", "0.3"), ("TEMP_RATE_MAX", True), ("N_RATE_BLOCKS", 1), ("N_RATE_BLOCKS", 2.5),
-                 ("N_RATE_BLOCKS", True), ("MIN_BLOCKS", 0), ("MIN_BLOCKS", True), ("MAX_MINUTES", None),
-                 ("MAX_MINUTES", 0), ("MAX_MINUTES", float("inf")), ("CONVERGE_JOINTS", ()), ("CONVERGE_JOINTS", None),
+                 ("TEMP_RATE_MAX", "0.3"), ("TEMP_RATE_MAX", True), ("TEMP_RATE_MAX", float("inf")),
+                 ("TEMP_RATE_MAX", 30), ("TEMP_RATE_MAX", 1.01),                  # 打錯（0.30 → 30）等於沒有停止條件
+                 ("N_RATE_BLOCKS", 1), ("N_RATE_BLOCKS", 2.5), ("N_RATE_BLOCKS", True), ("MIN_BLOCKS", 0),
+                 ("MIN_BLOCKS", True), ("MIN_BLOCKS", None), ("MAX_MINUTES", None), ("MAX_MINUTES", 0),
+                 ("MAX_MINUTES", -1), ("MAX_MINUTES", float("nan")), ("MAX_MINUTES", float("inf")), ("MAX_MINUTES", "90"),
+                 ("MAX_MINUTES", True), ("MAX_MINUTES", 900), ("MAX_MINUTES", 120.5),   # 打錯會連續跑十幾小時
+                 ("CONVERGE_JOINTS", ()), ("CONVERGE_JOINTS", None),
                  ("CONVERGE_JOINTS", (0, 6)), ("CONVERGE_JOINTS", (-1,)), ("CONVERGE_JOINTS", (True,)),
                  ("CONVERGE_JOINTS", "012")]
         for name, val in cases:
@@ -740,8 +838,10 @@ class MainOffline(unittest.TestCase):
                 self.assertIn(name, txt)
         txt = self.refused([mock.patch.object(wu, "TEST_STAGE", "QUICK"), mock.patch.object(wu, "TEMP_RATE_MAX", None)])
         self.assertIn("TEMP_RATE_MAX 尚未設定", txt)
-        txt = self.refused([mock.patch.object(wu, "MAX_MINUTES", 5.0)])
-        self.assertIn("小於最少判定批數", txt)
+        for minutes in (5.0, 13.0):                       # 13 分鐘：以前 ceil 算 6 批會放行，實際只跑得了 5 批
+            with self.subTest(max_minutes=minutes):
+                txt = self.refused([mock.patch.object(wu, "MAX_MINUTES", minutes)])
+                self.assertIn("小於最少判定批數", txt)
 
     def test_no_offline_fit_on_robot(self):
         # 12/10 起溫度係數擬合只在分析端（analysis/analyze_run.py）：上機程式不做、不存

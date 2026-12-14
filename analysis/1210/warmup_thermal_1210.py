@@ -10,11 +10,16 @@
 3. 第三版停止條件（warmup_fit.temperature_settled，與上機程式同一個函式、同一組設定）重播：
    a. 各次暖機紀錄（warmup_history.json）：第幾批會判定完成；
    b. 連續時間線：從暖機開始每一批的長度切一段（虛擬批，取該段平均溫度；資料不到一半的段跳過），
-      第幾段會判定完成、那時離擬合的平衡溫度多遠、之後到場次結束還升多少。
+      第幾段第一次判定完成、判定用的那幾段是哪幾種量測、之後哪幾段又不成立、那時離擬合的平衡溫度多遠、
+      之後到場次結束還升多少。12/10 兩場暖機都只跑了 4 批（第三版至少 6 批），判定一定落在暖機之後的
+      六軸 FULL 或取放上（動作、發熱都和暖機不同，又常碰到讀值約 0.1 °C 才更新的平台），只能當參考，不是暖機的停止時刻。
+   c. 擬合曲線上用同一套判定：場次內 J0～J2 都有擬合時，用擬合曲線算每一批的平均溫度（同上機的 block_temperatures，
+      整批平均），看第幾批判定完成。這是第三版冷機開始的預估（12/10 下午約 49 分）；擬合本身混了暖機後的量測，仍只是估計。
 4. 圖 warmup_thermal_1210.png 與 summary.txt，存在 data_1210/analysis/warmup_thermal_<時間戳>/：
    左 J0 溫度（有擬合的場次畫擬合線）；中 判定軸 J0～J2 的最大溫升速率（虛擬批）與門檻；
-   右 J0 原始 B（0.05～0.20 rad/s，未換算）：暖機每批與六軸 FULL。三格的 x 都是「暖機開始後 [分]」；
-   垂直線：實線 = 暖機程式實際停止（第二版，看 B30），虛線 = 第三版估計停止（虛擬批重播）。
+   右 J0 原始 B（0.05～0.20 rad/s，未換算）：暖機每批與六軸 FULL。三格的 x 都是「暖機開始後 [分]」，
+   淺色底 = 暖機期間（之後是六軸、取放等量測）；垂直線：實線 = 暖機程式實際停止（第二版，看 B30），
+   虛線 = 第三版在連續時間線上第一次成立（3b），點線 = 第三版在擬合曲線上判定（3c）。
 """
 import glob
 import json
@@ -176,6 +181,48 @@ def first_settled(hist):
     return None, why
 
 
+def unsettled_after(hist, k):
+    """第 k 批（0 起算）第一次成立之後，又不成立的批（0 起算）。"""
+    return [i for i in range(k + 1, len(hist)) if not wf.temperature_settled(hist[:i + 1])[0]]
+
+
+def kinds_in(meas, t0, a, b):
+    """場次開始 t0 後 [a, b) 分這段時間裡有哪幾種量測（依時間）；量測沒蓋滿 90% 就加「空檔」。"""
+    t_a, t_b = t0 + timedelta(minutes=a), t0 + timedelta(minutes=b)
+    kinds, cover = [], 0.0
+    for m in meas:
+        s, e = m["t_start"], m["t_start"] + timedelta(seconds=m["dur"])
+        ov = (min(e, t_b) - max(s, t_a)).total_seconds()
+        if ov > 0:
+            cover += ov
+            if m["kind"] not in kinds:
+                kinds.append(m["kind"])
+    if cover < 0.9 * (b - a) * 60.0:
+        kinds.append("空檔")
+    return kinds
+
+
+def fexp_block_mean(f, a, b):
+    """擬合曲線在 [a, b] 分的平均溫度（解析積分）。"""
+    return f["teq"] - (f["teq"] - f["t0"]) * f["tau"] / (b - a) * (np.exp(-a / f["tau"]) - np.exp(-b / f["tau"]))
+
+
+def fitted_replay(fits, blk, max_minutes=90.0):
+    """
+    3c. 擬合曲線上用同一套判定：每批取擬合曲線的整批平均溫度（同上機），回傳 (第幾批（0 起算）, 結束分鐘, 那時的 history)；
+    判定軸（J0～J2）有一軸沒有擬合 → None；max_minutes 內不成立 → (None, None, history)。
+    """
+    if not all(fits.get(j) for j in wf.CONVERGE_JOINTS):
+        return None
+    hist = []
+    for k in range(int(max_minutes / blk)):
+        T = [float(fexp_block_mean(fits[j], blk * k, blk * (k + 1))) if fits.get(j) else float("nan") for j in range(6)]
+        hist.append(dict(block=k + 1, t_min=blk * (k + 1), T=T))
+        if wf.temperature_settled(hist)[0]:
+            return k, blk * (k + 1), hist
+    return None, None, hist
+
+
 def six_full_points(day_dir):
     """當天六軸 FULL：J0 的 B（health_index 的 0.05～0.20 回歸，未換算）與回歸段的時間中點。"""
     out = []
@@ -251,20 +298,44 @@ def main():
                 continue
             log(f"   J{j}{f['t0']:7.1f}{f['teq']:7.1f}{f['tau']:9.0f}{minutes_to(f, 1.0):10.0f} 分"
                 f"{minutes_to(f, 0.5):6.0f} 分{f['rms']:9.2f}")
-        log(f"   3b. 第三版停止條件重播在暖機後連續時間線上（每 {blk:.2f} 分一段，{len(vb)} 段；"
-            f"12/10 暖機僅 {len(hist)} 批，之後為六軸 FULL／取放等量測，僅供參考）：")
+        warm_end = float(hist[-1]["t_min"]) if hist else 0.0
+        log(f"   3b. 第三版停止條件重播在連續時間線上（每 {blk:.2f} 分一段，{len(vb)} 段）。暖機只跑了 {len(hist)} 批"
+            f"（到 {warm_end:.1f} 分），之後是六軸 FULL、取放等量測：判定不是暖機動作下的結果，只能當參考。")
         if k3 is None:
             log(f"      這段時間內不會判定完成（最後一段：{why3}）")
         else:
             t3 = vb[k3]["t_min"]
-            t3_dt = s["start"] + timedelta(minutes=t3)
-            at_kind = next((m["kind"] for m in meas if m["t_start"] <= t3_dt <= m["t_start"] + timedelta(seconds=m["dur"])), "空檔")
+            win = vb[max(0, k3 - wf.RATE_BLOCKS + 1):k3 + 1]
+            used = [f"{b['t_min'] - blk:.1f}～{b['t_min']:.1f} 分 " + "＋".join(kinds_in(meas, s["start"], b["t_min"] - blk, b["t_min"]))
+                    for b in win]
+            log(f"      第 {k3 + 1} 段（{t3:.1f} 分）第一次成立：{why3}")
+            log(f"      判定用的 {len(win)} 段：" + "；".join(used))
+            again = unsettled_after(vb, k3)
+            if again:
+                log("      之後又不成立：" + "、".join(f"第 {n + 1} 段（{vb[n]['t_min']:.1f} 分，J0～J2 速率 "
+                                            + " ".join(f"{x:+.2f}" for x in rates[n][:3]) + "）" for n in again))
             rest = np.array(vb[-1]["T"][:3]) - np.array(vb[k3]["T"][:3])
-            log(f"      第 {k3 + 1} 段（{t3:.1f} 分，落在「{at_kind}」）判定完成：{why3}")
             log(f"      之後到 {vb[-1]['t_min']:.0f} 分，J0～J2 又升 " + " ".join(f"{x:+.2f}" for x in rest) + " °C")
             gap = [f"J{j} {f['teq'] - fexp(t3, f['teq'], f['t0'], f['tau']):.2f}" for j, f in fits.items() if f and j < 3]
             if gap:
-                log("      判定完成時離擬合的平衡溫度：" + "、".join(gap) + " °C")
+                log("      那時離擬合的平衡溫度：" + "、".join(gap) + " °C")
+            over = [f"J{j} 末段 {vb[-1]['T'][j]:.2f} > 擬合平衡 {f['teq']:.2f}" for j, f in fits.items()
+                    if f and j < 3 and vb[-1]["T"][j] > f["teq"]]
+            if over:
+                log("      （" + "、".join(over) + " °C：實際溫度已超過擬合的平衡溫度，平衡溫度只是估計，"
+                    "「離平衡多遠」要保守看）")
+        fr = fitted_replay(fits, blk)
+        if fr is None:
+            log("   3c. 擬合曲線上的判定：J0～J2 沒有都擬合（溫升 < 2 °C 或擬合失敗），不算")
+            k_fit = None
+        else:
+            k_fit, t_fit, fh = fr
+            if k_fit is None:
+                log(f"   3c. 擬合曲線上用同一套判定（整批平均溫度）：{len(fh)} 批（{len(fh) * blk:.0f} 分）內不成立")
+            else:
+                dist = "、".join(f"J{j} {fits[j]['teq'] - fh[k_fit]['T'][j]:.2f}" for j in wf.CONVERGE_JOINTS)
+                log(f"   3c. 擬合曲線上用同一套判定（整批平均溫度，同上機）：第 {k_fit + 1} 批、{t_fit:.1f} 分判定完成"
+                    f"（那批平均離擬合平衡 {dist} °C）—— 第三版從這個起始溫度開始的預估")
         if v2_stop is not None:
             msg = [f"J{j} {f['teq'] - fexp(v2_stop, f['teq'], f['t0'], f['tau']):.2f}" for j, f in fits.items() if f and j < 3]
             log(f"   暖機程式（看 B30）實際在 {v2_stop:.1f} 分判定完成" + ("；那時離擬合的平衡溫度：" + "、".join(msg) + " °C" if msg else ""))
@@ -273,7 +344,8 @@ def main():
             log("   J0 原始 B：暖機每批 " + " ".join(f"{b['B'][0]:.2f}" for b in hist) + "；六軸 FULL "
                 + " ".join(f"{p['tag']} {p['B']:.2f}（{p['T']:.1f} °C）" for p in six_here))
         data.append(dict(label=label, color=SESSION_COLORS[i % len(SESSION_COLORS)], tmin=tmin, T=T, fits=fits, vb=vb,
-                         rates=rates, k3=k3, v2=v2_stop, hist=hist, blk=blk,
+                         rates=rates, k3=k3, v2=v2_stop, hist=hist, blk=blk, warm_end=warm_end,
+                         t_fit=None if k_fit is None else (k_fit + 1) * blk,
                          six=[((p["t"] - s["start"]).total_seconds() / 60.0, p["B"]) for p in six_here]))
 
     replay_histories(log)
@@ -286,8 +358,9 @@ def main():
 
 def plot(data, out_png):
     """
-    三格共用 x（暖機開始後 [分]）。暖機程式實際停止（第二版）一律畫紅色實線：12/10 兩場都在第 4 批（9.3 分），
-    時刻相同只畫一次；第三版估計停止畫場次顏色的虛線。各條線的時刻寫在中格頂端。
+    三格共用 x（暖機開始後 [分]），淺色底是各場次的暖機期間（之後是六軸、取放等量測）。
+    暖機程式實際停止（第二版）一律畫紅色實線：12/10 兩場都在第 4 批（9.3 分），時刻相同只畫一次；
+    第三版在連續時間線上第一次成立（3b）畫場次顏色的虛線，在擬合曲線上判定（3c）畫點線。各條線的時刻寫在中格頂端。
     """
     from matplotlib.lines import Line2D
     plt = hx._setup_mpl()
@@ -303,6 +376,9 @@ def plot(data, out_png):
                      color=crit, ha="left", va="top", fontsize=9.5)
     for d in data:
         c = d["color"]
+        if d["warm_end"] > 0:
+            for ax in axes:
+                ax.axvspan(0.0, d["warm_end"], color=c, alpha=0.07, lw=0)
         axes[0].plot(d["tmin"], d["T"][:, 0], ls="none", marker=".", ms=2, color=c, label=d["label"])
         f = d["fits"][0]
         if f:
@@ -325,6 +401,11 @@ def plot(data, out_png):
                 ax.axvline(t3, color=c, lw=1.4, ls="--")
             axes[1].text(t3, 0.91, f" {t3:.1f} 分", transform=axes[1].get_xaxis_transform(), color=c, ha="left", va="top",
                          fontsize=9.5)                               # 比實際停止的標示低一行，時刻接近時不重疊
+        if d["t_fit"] is not None:
+            for ax in axes:
+                ax.axvline(d["t_fit"], color=c, lw=1.6, ls=":")
+            axes[1].text(d["t_fit"], 0.84, f" {d['t_fit']:.1f} 分", transform=axes[1].get_xaxis_transform(), color=c,
+                         ha="left", va="top", fontsize=9.5)
     axes[1].axhline(wf.RATE_MAX, color=crit, lw=1.2, ls=":")
     axes[1].text(0.5, wf.RATE_MAX, f"門檻 {wf.RATE_MAX:g}", transform=axes[1].get_yaxis_transform(), color=crit,
                  ha="left", va="top", fontsize=10)
@@ -336,7 +417,7 @@ def plot(data, out_png):
     axes[2].set_title("J0 B（0.05～0.20，未換算）：空心＝暖機每批、實心＝六軸 FULL", loc="left", fontsize=11)
     axes[2].set_ylabel("B [N·m·s/rad]")
     for ax in axes:
-        ax.set_xlabel("暖機開始後 [分]")
+        ax.set_xlabel("暖機開始後 [分]（淺色底 = 暖機，之後是六軸、取放）")
         ax.set_xlim(-2, xmax + 2)
         ax.grid(True, axis="y", color=hx.COL["grid"], lw=0.8)
         for side in ("top", "right"):
@@ -344,7 +425,8 @@ def plot(data, out_png):
     gray = hx.COL["ink2"]
     h, _ = axes[0].get_legend_handles_labels()
     h += [Line2D([], [], color=crit, lw=1.4, label="暖機程式實際停止（第二版，看 B30）"),
-          Line2D([], [], color=gray, lw=1.4, ls="--", label="第三版時間線重播首次成立（含暖機後量測）")]
+          Line2D([], [], color=gray, lw=1.4, ls="--", label="第三版：連續時間線第一次成立（已在暖機後的量測上）"),
+          Line2D([], [], color=gray, lw=1.6, ls=":", label="第三版：擬合曲線上判定（冷機開始的預估）")]
     axes[0].legend(handles=h, loc="lower right", frameon=True, facecolor="white", edgecolor="none", framealpha=1.0,
                    fontsize=9.5, markerscale=5)                      # 白底：垂直線不穿過文字
     fig.suptitle("12/10 暖機與後續量測的溫度時間線")

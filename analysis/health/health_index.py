@@ -22,9 +22,11 @@ UR5 關節健康指標（摩擦）：定義與分析流程
    - B 對溫度最敏感（約 −3.3～−4.3 %/°C），Tc、τ02 小很多（約 −0.2～−1.2 %/°C）。
    - 0.05～0.20 和暖機程式每批的速度相同；B 的 k（J0～J2）和暖機程式 B_TEMP_COEF 相同。
 
-★ 哪幾次算數
-   同一天較早有暖機程式（FULL）且結果是「暖機完成」或「達最長時間」，
-   或當天第一筆紀錄比這次早 LEGACY_WARM_MIN 分鐘以上（舊資料沒有暖機程式：11/26 先做了一小時別的實驗）。
+★ 哪幾次算數（12/14 起）
+   當天有暖機程式（FULL）紀錄：只看這次之前「最近一次」暖機，結果要是「暖機完成」或「達最長時間」，
+   而且從那次暖機結束到這次開始，當天相鄰兩筆上機紀錄（資料夾開始時間）都沒有隔超過 MAX_IDLE_MIN
+   （隔太久中間可能停過機、又變冷，例如午休；暖機程式第三版冷機開始要 45～60 分鐘，中途中止的機會也比以前大）。
+   當天完全沒有暖機程式紀錄（舊資料）：當天第一筆紀錄比這次早 LEGACY_WARM_MIN 分鐘以上才算（11/26 先做了一小時別的實驗）。
    冷機、定速段數不足、health_notes.json 排除的照樣記錄，不算進每天的值。
 
 ★ 每天的值、基準與最小可偵測變化（MDC）
@@ -77,7 +79,8 @@ CURVE_SPEEDS = tuple(cf.SPEED_LEVELS)            # 摩擦曲線（FULL 的九檔
 MIN_FIT_SEG = 2 * len(FIT_SPEEDS)                 # FULL 每個方向每軸應有 10 段（五檔 × 升速、降速兩趟）
 T_REF_C = 30.0
 TEMP_MIN_VALID_C = 10.0                           # 同暖機程式：低於這個值當成讀不到（控制器讀不到時可能回傳 0）
-LEGACY_WARM_MIN = 30.0                            # 沒有暖機程式時：當天第一筆紀錄比這次早幾分鐘以上算熱機
+LEGACY_WARM_MIN = 30.0                            # 當天沒有暖機程式紀錄時：當天第一筆紀錄比這次早幾分鐘以上算熱機
+MAX_IDLE_MIN = 30.0                               # 暖機結束到這次之間，相鄰兩筆上機紀錄（開始時間）最多隔幾分鐘
 WARM_OK = ("暖機完成", "達最長時間")               # 暖機程式 FULL 的結果開頭是這兩種，之後的定速才算數
 MIN_BASE_DAYS = 3                                 # 基準至少幾天才用跨天標準差算 MDC
 DEFAULT_ROBOT = "UR5-2022"
@@ -186,25 +189,36 @@ def find_runs(data_root):
 
 
 def find_warmups(data_root):
-    """暖機程式 FULL 的紀錄：開始時間與結果（warmup_history.json 的 result）。"""
+    """
+    暖機程式 FULL 的紀錄：開始時間 t0、結束時間 t_end（t0 + 最後一批的 t_min；沒有批 = t0）與結果
+    （warmup_history.json 的 result）。
+    """
     out = []
     for f in glob.glob(os.path.join(data_root, "data_*", "**", "six_warmup_full_*", "warmup_history.json"),
                        recursive=True):
         t = folder_time(os.path.basename(os.path.dirname(f)))
         try:
             with open(f, encoding="utf-8") as fh:
-                res = str(json.load(fh).get("result", ""))
-        except (OSError, ValueError):
-            res = "（讀不到 warmup_history.json）"
+                h = json.load(fh)
+            res = str(h.get("result", ""))
+            last = _fnum((h.get("history") or [{}])[-1].get("t_min"))
+        except (OSError, ValueError, AttributeError):
+            res, last = "（讀不到 warmup_history.json）", NAN
         if t:
-            out.append(dict(t0=t, result=res, path=f))
+            out.append(dict(t0=t, t_end=t + timedelta(minutes=last) if math.isfinite(last) and last > 0 else t,
+                            result=res, path=f))
     return sorted(out, key=lambda w: w["t0"])
 
 
 def log_times(data_root):
-    """data_* 裡所有名稱以 _YYYYMMDD_HHMMSS 結尾的資料夾（任何程式）→ {日期: [開始時間, …]}。"""
+    """
+    data_* 裡名稱以 _YYYYMMDD_HHMMSS 結尾的上機資料夾（任何程式）→ {日期: [開始時間, …]}。
+    analysis 資料夾底下的是分析輸出（例如午休時跑的分析），不是手臂在動，不列入。
+    """
     out = {}
     for d in glob.glob(os.path.join(data_root, "data_*", "**", "*_*"), recursive=True):
+        if "analysis" in (p.lower() for p in os.path.relpath(d, data_root).split(os.sep)):
+            continue
         t = folder_time(os.path.basename(d)) if os.path.isdir(d) else None
         if t:
             out.setdefault(t.date(), []).append(t)
@@ -227,19 +241,32 @@ def read_notes(day_dir):
 
 
 def eligibility(run, warmups, logs, notes):
-    """這一次算不算數（熱機之後）。回傳 (True/False, 原因)。"""
+    """
+    這一次算不算數（熱機之後）。回傳 (True/False, 原因)。規則見檔頭「哪幾次算數」：
+    當天有暖機程式紀錄 → 只看這次之前最近一次暖機（不論結果）＋ 暖機結束後中間沒有隔超過 MAX_IDLE_MIN；
+    當天沒有暖機程式紀錄 → 舊規則（當天已動 LEGACY_WARM_MIN 分鐘）。
+    """
     if run["run_id"] in (notes.get("exclude") or []):
         return False, "health_notes 排除"
     day = run["t0"].date()
-    before = [w for w in warmups if w["t0"].date() == day and w["t0"] < run["t0"]]
-    if any(w["result"].startswith(WARM_OK) for w in before):
+    today = [w for w in warmups if w["t0"].date() == day]
+    if today:
+        before = [w for w in today if w["t0"] < run["t0"]]
+        if not before:
+            return False, "冷機（前面沒有暖機）"
+        w = before[-1]
+        if not w["result"].startswith(WARM_OK):
+            return False, f"暖機未完成（{w['result']}）"
+        end = min(w.get("t_end", w["t0"]), run["t0"])
+        pts = sorted({end, run["t0"]} | {t for t in logs.get(day, []) if end < t < run["t0"]})
+        idle = max((b - a).total_seconds() / 60.0 for a, b in zip(pts, pts[1:])) if len(pts) > 1 else 0.0
+        if idle > MAX_IDLE_MIN:
+            return False, f"暖機後中間隔了 {idle:.0f} 分鐘（可能停過機、變冷）"
         return True, "暖機後"
     first = min(logs.get(day, []) + [run["t0"]])
     mins = (run["t0"] - first).total_seconds() / 60.0
     if mins >= LEGACY_WARM_MIN:
         return True, f"當天已動 {mins:.0f} 分鐘"
-    if before:
-        return False, f"暖機未完成（{before[-1]['result']}）"
     return False, "冷機（前面沒有暖機）"
 
 

@@ -20,10 +20,15 @@ UR5 六軸暖機（12/14 起：關節溫度不再上升才算完成）—— 暖
   - 每批結束後算判定軸（J0～J2）最近 N_RATE_BLOCKS 批平均溫度的溫升速率；|速率| 都 < TEMP_RATE_MAX
     （0.3 °C/10 分，時間常數約 25 分時約離平衡 0.75 °C）才算暖機完成。
   - 至少 MIN_BLOCKS（6）批，約 14 分鐘：熱機開始時溫升先慢後快（感測器跟著馬達、減速機慢慢熱起來），
-    12/10 上午第 3 批三軸速率都 < 0.3（0.24、0.05、0.28），第 4 批 J0、J2 才升到 0.44、0.49；太早判定會停在還沒開始升溫的時候。
-  - 最長 MAX_MINUTES（90 分）到了就停，結果標「達最長時間」（健康指標仍把之後的定速當成熱機）。
-  - 預估：先開機（放開剎車）約一小時再開始，大約 15～20 分鐘；冷機開始大約 45～60 分鐘
-    （12/10 下午擬合曲線依整批平均重播約 49 分鐘；當天連續時間線重播 56 分鐘，含暖機後的六軸 FULL 與取放段，見 analysis/1210/warmup_thermal_1210.py）。
+    而且溫度讀值約變 0.1 °C 才更新一次（溫升慢時平台可達 6～7 分鐘），短時間內算出的速率會跳：
+    12/10 上午第 3 批三軸速率都 < 0.3（0.24、0.05、0.28；J1 前兩批讀值根本沒動），第 4 批 J0、J2 又升到 0.44、0.49。
+    太早判定會停在還沒開始升溫、或剛好停在讀值平台上的時候。
+  - 再跑一批會超過 MAX_MINUTES（90 分）就停（看實際經過的時間），結果標「達最長時間」（健康指標仍把之後的定速當成熱機）。
+  - 預估（第三版還沒上機；12/10 兩場暖機都只跑了 4 批）：
+    冷機開始約 45～60 分鐘 —— 12/10 下午的擬合曲線用同一套判定、整批平均溫度重播約 49 分鐘
+    （analysis/1210/warmup_thermal_1210.py 第 3c 段）；
+    先開機（放開剎車）約一小時再開始，大約 15～20 分鐘 —— 最少 6 批約 14 分鐘；12/10 上午的連續時間線重播在 18.7 分成立，
+    但那時已在暖機後的六軸 FULL 上、又碰到讀值平台，只能粗估。
   - B、B30（換算到 30 °C）照算、照存，只記錄、不判定。手腕（J3～J5）溫度只記錄（Tc、τ02 的溫度係數小）。
   - 暖機動作只用 0.05～0.20，發熱和六軸 FULL（含 0.005～0.03 低速段）不完全一樣：暖機完成後接著跑 FULL，
     溫度可能還會小幅變化，FULL 的溫度照樣記錄。
@@ -80,9 +85,12 @@ POSE = "SIX"
 BLOCK_SPEEDS = [0.05, 0.08, 0.12, 0.16, 0.20, 0.20, 0.16, 0.12, 0.08, 0.05]   # rad/s，先升後降：批內的漂移在平均中抵銷
 
 MIN_BLOCKS = 6                # 至少跑幾批（約 14 分鐘）：熱機開始時溫升先慢後快，要過了這段才判定（見檔頭）
-MAX_MINUTES = 90.0            # 冷機開始預估 45～60 分鐘溫度才穩定；到了就停，結果標「達最長時間」
+MAX_MINUTES = 90.0            # 冷機開始預估 45～60 分鐘溫度才穩定；再跑一批會超過就停，結果標「達最長時間」
 N_RATE_BLOCKS = 3             # 溫升速率用最近幾批的平均溫度回歸（3 批約 7 分鐘）
 TEMP_RATE_MAX = 0.3           # [°C/10 分] 判定軸最近 N_RATE_BLOCKS 批的 |溫升速率| 都小於這個才算暖機完成；設 None 一律中止
+TEMP_RATE_MAX_LIMIT = 1.0     # TEMP_RATE_MAX 的上限（打錯成 30 就等於沒有停止條件）：超過拒絕執行
+MAX_MINUTES_LIMIT = 120.0     # MAX_MINUTES 的上限（打錯成 900 手臂會連續跑 15 小時）：超過拒絕執行
+BLOCK_OVERHEAD_S = 3.0        # 每批除了動作以外的時間（RTDE 啟動、等靜止、分析）；12/10 實測每批約 139.9 s、動作預估 136.8 s
 CONVERGE_JOINTS = (0, 1, 2)   # 判定軸（手腕 J3～J5 溫度只記錄：Tc、τ02 的溫度係數小，而且手腕要 55～73 分鐘才平衡）
 
 # B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度：照算、照存，只記錄、不判定。
@@ -152,23 +160,33 @@ def _is_pos_num(x):
 def stop_rule_problems():
     """
     停止條件的設定檢查（預設拒絕）：回傳問題清單（空 = 沒問題）。設定錯了暖機可能永遠判定不了完成（白跑到 MAX_MINUTES），
-    或判定軸是空的、批數夠就直接判定完成（等於沒有停止條件）。
+    或判定軸是空的、門檻太寬、批數夠就直接判定完成（等於沒有停止條件），或最長時間太長。
+    最長時間內跑得了幾批要用每批的時間算，在 main() 檢查（max_blocks_within）。
     """
     bad = []
     if TEMP_RATE_MAX is None:
         bad.append("TEMP_RATE_MAX 尚未設定")
-    elif not _is_pos_num(TEMP_RATE_MAX):
-        bad.append(f"TEMP_RATE_MAX = {TEMP_RATE_MAX!r} 要是正數 [°C/10 分]")
+    elif not (_is_pos_num(TEMP_RATE_MAX) and TEMP_RATE_MAX <= TEMP_RATE_MAX_LIMIT):
+        bad.append(f"TEMP_RATE_MAX = {TEMP_RATE_MAX!r} 要是 0～{TEMP_RATE_MAX_LIMIT:g} 的正數 [°C/10 分]")
     if not (_is_int(N_RATE_BLOCKS) and N_RATE_BLOCKS >= 2):
         bad.append(f"N_RATE_BLOCKS = {N_RATE_BLOCKS!r} 要是 ≥ 2 的整數")
     if not (_is_int(MIN_BLOCKS) and MIN_BLOCKS >= 1):
         bad.append(f"MIN_BLOCKS = {MIN_BLOCKS!r} 要是 ≥ 1 的整數")
-    if not _is_pos_num(MAX_MINUTES):
-        bad.append(f"MAX_MINUTES = {MAX_MINUTES!r} 要是正數")
+    if not (_is_pos_num(MAX_MINUTES) and MAX_MINUTES <= MAX_MINUTES_LIMIT):
+        bad.append(f"MAX_MINUTES = {MAX_MINUTES!r} 要是 0～{MAX_MINUTES_LIMIT:g} 的正數")
     if not (isinstance(CONVERGE_JOINTS, (tuple, list)) and len(CONVERGE_JOINTS) > 0
             and all(_is_int(j) and 0 <= j <= 5 for j in CONVERGE_JOINTS)):
         bad.append(f"CONVERGE_JOINTS = {CONVERGE_JOINTS!r} 要是 0～5 的軸號，至少一軸")
     return bad
+
+
+def max_blocks_within(max_minutes, t_block_s, overhead_s=BLOCK_OVERHEAD_S):
+    """
+    max_minutes 內最多跑幾批：每批實際約 t_block_s + overhead_s 秒，第 k 批結束時「再跑一批會超過」就不送，
+    所以 = 1 + floor((max_minutes·60 − t_block_s) / (t_block_s + overhead_s))，至少 1。
+    跑的時候另外用實際經過的時間檢查（main），某批比預估慢也不會超過。
+    """
+    return max(1, 1 + int(math.floor((max_minutes * 60.0 - t_block_s) / (t_block_s + overhead_s))))
 
 
 def temperature_abort(result, limit_c):
@@ -214,14 +232,15 @@ def main():
     pose_q = list(six.POSES[POSE]["q_deg"])
     segs = six.plan_constvel(BLOCK_SPEEDS, pose_q)
     t_block = six.estimate_total_time(segs, pose_q, "CONSTVEL", pose_q)
-    max_blocks = 1 if TEST_STAGE == "QUICK" else max(1, int(math.ceil(MAX_MINUTES * 60.0 / t_block)))
+    max_blocks = 1 if TEST_STAGE == "QUICK" else max_blocks_within(MAX_MINUTES, t_block)
     if TEST_STAGE == "FULL" and max_blocks < max(MIN_BLOCKS, N_RATE_BLOCKS):
         print(f"[FAIL] MAX_MINUTES = {MAX_MINUTES:g} 分鐘（最多 {max_blocks} 批）小於最少判定批數 "
               f"{max(MIN_BLOCKS, N_RATE_BLOCKS)}，拒絕執行"); return
     if TEST_STAGE == "QUICK":
         print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；QUICK 只跑 1 批（不判定停止）")
     else:
-        print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；最多 {max_blocks} 批（{MAX_MINUTES:.0f} 分鐘）")
+        print(f"每批 {len(segs)} 段（速度 {BLOCK_SPEEDS}），預估 {t_block / 60:.1f} 分鐘；"
+              f"最長 {MAX_MINUTES:.0f} 分鐘（最多 {max_blocks} 批，再跑一批會超過就停）")
         print(f"停止：至少 {MIN_BLOCKS} 批，且 " + "、".join(f"J{j}" for j in CONVERGE_JOINTS)
               + f" 最近 {N_RATE_BLOCKS} 批平均溫度的 |溫升速率| 都 < {TEMP_RATE_MAX:g} °C/10 分"
               + f"（手腕溫度、B、B30 只記錄；冷機開始預估 45～60 分鐘）")
@@ -302,6 +321,10 @@ def main():
                           + "）"); break
             if TEST_STAGE == "FULL" and warm:
                 result = "暖機完成"; break
+            if TEST_STAGE == "FULL":                   # 看實際經過的時間：再跑一批會超過 MAX_MINUTES 就不送
+                dur = el - (history[-2]["t_min"] if len(history) > 1 else 0.0)
+                if el + max(dur, t_block / 60.0) > MAX_MINUTES:
+                    result = f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"; break
         else:
             result = "QUICK 完成" if TEST_STAGE == "QUICK" else f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"
     except KeyboardInterrupt:
