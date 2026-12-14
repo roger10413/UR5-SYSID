@@ -15,7 +15,8 @@
 7. 溫度上限；溫度讀值檢查（空白、NaN、低於 TEMP_MIN_VALID_C 都算讀不到，不算進平均與最大值）。
 8. main() 端對端（假的 RtdeLogger、假時鐘：每批 140 秒、不送指令、禁止網路）：溫度不變時第 MIN_BLOCKS 批判定完成並寫出紀錄；
    溫度先升後平時在第 8 批判定完成；溫度一直升時「再跑一批會超過 MAX_MINUTES」就停，結果以「達最長時間」開頭
-   （健康指標認得），每批比預估慢時看實際經過的時間停、不超過 MAX_MINUTES；
+   （健康指標認得），每批比預估慢時看實際經過的時間停、不超過 MAX_MINUTES；每批比預估快時跑滿最多批數（for-else）；
+   還不到最少批數（max(MIN_BLOCKS, N_RATE_BLOCKS)）就碰到時間上限時結果標「停止（時間不足…）」，健康指標不當成熱機；
    Ctrl+C 仍送 stopj 並寫出紀錄；Ctrl+C 以外的例外（等待或每批分析出錯）也送 stopj、寫紀錄、logger 都 stop，例外照樣丟出；
    上機程式不再做溫度係數擬合；第 2 批滑桿 50% 不送出；動作逾時送 stopj；超過溫度上限停止；
    溫度整批讀不到、整批回傳 0、只有一筆是 0 都在第 1 批後停止（QUICK 也是）；前幾批正常、最後一批只有一筆溫度
@@ -175,6 +176,8 @@ class TempSettled(unittest.TestCase):
         self.assertEqual(wu.stop_rule_problems(), [])
         with mock.patch.object(wu, "TEMP_RATE_MAX", 1.0), mock.patch.object(wu, "MAX_MINUTES", 120.0):
             self.assertEqual(wu.stop_rule_problems(), [])                # 上限本身可以
+        with mock.patch.object(wu, "BLOCK_OVERHEAD_S", 0):
+            self.assertEqual(wu.stop_rule_problems(), [])                # 0 可以（只是最多批數算得比較多，跑的時候仍看實際時間）
 
     def test_max_blocks_within(self):
         """90 分鐘、每批動作 136.8 s + 3 s：第 k 批結束時再跑一批會超過就不送 → 38 批（最後一批約 88.5 分結束）。"""
@@ -185,6 +188,19 @@ class TempSettled(unittest.TestCase):
         self.assertGreater((n + 1) * (t_b + wu.BLOCK_OVERHEAD_S) / 60.0, 90.0)
         self.assertEqual(wu.max_blocks_within(13.0, t_b), 5)                # 13 分鐘跑不到 6 批（main 會拒絕）
         self.assertEqual(wu.max_blocks_within(1.0, t_b), 1)                 # 至少 1
+        with mock.patch.object(wu, "BLOCK_OVERHEAD_S", 60.0):              # 預設值在呼叫時才讀 BLOCK_OVERHEAD_S
+            self.assertEqual(wu.max_blocks_within(90.0, t_b), 27)
+
+    def test_time_limit_result_boundary(self):
+        """時間到時：剛好最少批數標「達最長時間」（健康指標算熱機），少一批標「時間不足」；最少批數和 main() 的事前檢查相同。"""
+        n_min = max(wu.MIN_BLOCKS, wu.N_RATE_BLOCKS)
+        self.assertTrue(wu.time_limit_result(n_min).startswith("達最長時間"))
+        self.assertTrue(wu.time_limit_result(n_min).startswith(hi.WARM_OK))
+        self.assertTrue(wu.time_limit_result(n_min - 1).startswith("停止（時間不足"))
+        self.assertFalse(wu.time_limit_result(n_min - 1).startswith(hi.WARM_OK))
+        with mock.patch.object(wu, "MIN_BLOCKS", 2):                      # MIN_BLOCKS < N_RATE_BLOCKS（3）時以 3 為準
+            self.assertTrue(wu.time_limit_result(2).startswith("停止（時間不足"))
+            self.assertTrue(wu.time_limit_result(3).startswith("達最長時間"))
 
     def test_min_blocks(self):
         ok, why, rates = wu.is_warm(flat(self.N - 1))
@@ -673,17 +689,56 @@ class MainOffline(unittest.TestCase):
 
     def test_slow_blocks_stop_by_wall_time(self):
         """
-        每批比預估慢（假時鐘每批 210 秒）：看實際經過的時間，第 5 批（17.5 分）結束時再跑一批會到 21 分 > 20 分就停，
-        不會照預估的最多 8 批跑到 28 分。
+        每批比預估慢（假時鐘每批 210 秒）、MAX_MINUTES 27 分：看實際經過的時間，第 7 批（24.5 分）結束時
+        再跑一批會到 28 分 > 27 分就停。拿掉迴圈內的檢查會照預估跑滿 11 批（38.5 分）；改成「時間到才停」
+        或只用預估的每批時間（2.3 分）都會多跑到第 8 批（28 分 > 27 分）。
+        """
+        t_block = six.estimate_total_time(six.plan_constvel(wu.BLOCK_SPEEDS, Q0), Q0, "CONSTVEL", Q0)
+        self.assertEqual(wu.max_blocks_within(27.0, t_block), 11)
+        seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(11)]
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 27.0),
+                                               mock.patch.object(wu, "time", FakeClock(step=210.0)),
+                                               mock.patch.object(FakeLogger, "src_seq", seq)])
+        self.assertEqual(h["result"], "達最長時間 27 分鐘，溫度未穩定")
+        self.assertTrue(h["result"].startswith(hi.WARM_OK))
+        self.assertEqual(len(h["history"]), 7)
+        self.assertEqual(len(self.sent), 7)
+        self.assertAlmostEqual(h["history"][-1]["t_min"], 24.5)
+        self.assertEqual(self.aborts, [])
+
+    def test_time_short_of_min_blocks_not_warm(self):
+        """
+        MAX_MINUTES 15 分（預估剛好 6 批，放行），但每批 160 秒：第 5 批（13.3 分）結束時再跑一批會到 16 分 > 15 分就停。
+        只跑了 5 批 < MIN_BLOCKS：結果標「停止（時間不足…）」，不以「達最長時間」開頭，健康指標不會把之後的定速當成熱機。
+        """
+        t_block = six.estimate_total_time(six.plan_constvel(wu.BLOCK_SPEEDS, Q0), Q0, "CONSTVEL", Q0)
+        self.assertEqual(wu.max_blocks_within(15.0, t_block), wu.MIN_BLOCKS)
+        seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(wu.MIN_BLOCKS)]
+        d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 15.0),
+                                               mock.patch.object(wu, "time", FakeClock(step=160.0)),
+                                               mock.patch.object(FakeLogger, "src_seq", seq)])
+        self.assertEqual(h["result"], f"停止（時間不足：只跑了 5 批，未達最少 {wu.MIN_BLOCKS} 批）")
+        self.assertFalse(h["result"].startswith(hi.WARM_OK))
+        self.assertEqual(len(h["history"]), 5)
+        self.assertEqual(len(self.sent), 5)
+        self.assertLessEqual(h["history"][-1]["t_min"], 15.0)
+        self.assertIn("結果: 停止（時間不足", s)
+        self.assertEqual(self.aborts, [])
+
+    def test_fast_blocks_run_all_planned(self):
+        """
+        每批比預估快（假時鐘每批 120 秒）、MAX_MINUTES 20 分：迴圈內的時間檢查都沒觸發（第 8 批 16 分 + 2.3 分 < 20 分），
+        跑滿預估的最多 8 批後走 for-else，結果一樣以「達最長時間」開頭（和迴圈內停止同一個字串）。
         """
         seq = [self.temp_csv(30.0 + 0.2 * k) for k in range(8)]
         d, h, s = self.run_main("FULL", extra=[mock.patch.object(wu, "MAX_MINUTES", 20.0),
-                                               mock.patch.object(wu, "time", FakeClock(step=210.0)),
+                                               mock.patch.object(wu, "time", FakeClock(step=120.0)),
                                                mock.patch.object(FakeLogger, "src_seq", seq)])
         self.assertEqual(h["result"], "達最長時間 20 分鐘，溫度未穩定")
-        self.assertEqual(len(h["history"]), 5)
-        self.assertEqual(len(self.sent), 5)
-        self.assertAlmostEqual(h["history"][-1]["t_min"], 17.5)
+        self.assertTrue(h["result"].startswith(hi.WARM_OK))
+        self.assertEqual(len(h["history"]), 8)
+        self.assertEqual(len(self.sent), 8)
+        self.assertAlmostEqual(h["history"][-1]["t_min"], 16.0)
         self.assertEqual(self.aborts, [])
 
     def test_other_exception_still_aborts_and_logs(self):
@@ -830,14 +885,20 @@ class MainOffline(unittest.TestCase):
                  ("MAX_MINUTES", True), ("MAX_MINUTES", 900), ("MAX_MINUTES", 120.5),   # 打錯會連續跑十幾小時
                  ("CONVERGE_JOINTS", ()), ("CONVERGE_JOINTS", None),
                  ("CONVERGE_JOINTS", (0, 6)), ("CONVERGE_JOINTS", (-1,)), ("CONVERGE_JOINTS", (True,)),
-                 ("CONVERGE_JOINTS", "012")]
+                 ("CONVERGE_JOINTS", "012"),
+                 ("BLOCK_OVERHEAD_S", None), ("BLOCK_OVERHEAD_S", -1), ("BLOCK_OVERHEAD_S", float("nan")),
+                 ("BLOCK_OVERHEAD_S", float("inf")), ("BLOCK_OVERHEAD_S", "3"), ("BLOCK_OVERHEAD_S", True)]
         for name, val in cases:
             with self.subTest(name=name, val=val):
                 txt = self.refused([mock.patch.object(wu, name, val)])
                 self.assertIn("[FAIL] 停止條件設定有誤", txt)
                 self.assertIn(name, txt)
-        txt = self.refused([mock.patch.object(wu, "TEST_STAGE", "QUICK"), mock.patch.object(wu, "TEMP_RATE_MAX", None)])
-        self.assertIn("TEMP_RATE_MAX 尚未設定", txt)
+        quick = [("TEMP_RATE_MAX", None), ("TEMP_RATE_MAX", 30), ("MAX_MINUTES", 900), ("BLOCK_OVERHEAD_S", -1)]
+        for name, val in quick:                           # QUICK 也在算批數、連線之前就檢查
+            with self.subTest(stage="QUICK", name=name, val=val):
+                txt = self.refused([mock.patch.object(wu, "TEST_STAGE", "QUICK"), mock.patch.object(wu, name, val)])
+                self.assertIn("[FAIL] 停止條件設定有誤", txt)
+                self.assertIn(name, txt)
         for minutes in (5.0, 13.0):                       # 13 分鐘：以前 ceil 算 6 批會放行，實際只跑得了 5 批
             with self.subTest(max_minutes=minutes):
                 txt = self.refused([mock.patch.object(wu, "MAX_MINUTES", minutes)])

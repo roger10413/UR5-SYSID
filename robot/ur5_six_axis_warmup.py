@@ -23,7 +23,9 @@ UR5 六軸暖機（12/14 起：關節溫度不再上升才算完成）—— 暖
     而且溫度讀值約變 0.1 °C 才更新一次（溫升慢時平台可達 6～7 分鐘），短時間內算出的速率會跳：
     12/10 上午第 3 批三軸速率都 < 0.3（0.24、0.05、0.28；J1 前兩批讀值根本沒動），第 4 批 J0、J2 又升到 0.44、0.49。
     太早判定會停在還沒開始升溫、或剛好停在讀值平台上的時候。
-  - 再跑一批會超過 MAX_MINUTES（90 分）就停（看實際經過的時間），結果標「達最長時間」（健康指標仍把之後的定速當成熱機）。
+  - 再跑一批會超過 MAX_MINUTES（90 分）就停（看實際經過的時間），結果標「達最長時間」（健康指標仍把之後的定速當成熱機）；
+    這時如果還不到最少批數（max(MIN_BLOCKS, N_RATE_BLOCKS)，預設 6；MAX_MINUTES 設得太短、每批又比預估慢），
+    結果標「停止（時間不足…）」，健康指標不當成熱機。
   - 預估（第三版還沒上機；12/10 兩場暖機都只跑了 4 批）：
     冷機開始約 45～60 分鐘 —— 12/10 下午的擬合曲線用同一套判定、整批平均溫度重播約 49 分鐘
     （analysis/1210/warmup_thermal_1210.py 第 3c 段）；
@@ -91,6 +93,7 @@ TEMP_RATE_MAX = 0.3           # [°C/10 分] 判定軸最近 N_RATE_BLOCKS 批�
 TEMP_RATE_MAX_LIMIT = 1.0     # TEMP_RATE_MAX 的上限（打錯成 30 就等於沒有停止條件）：超過拒絕執行
 MAX_MINUTES_LIMIT = 120.0     # MAX_MINUTES 的上限（打錯成 900 手臂會連續跑 15 小時）：超過拒絕執行
 BLOCK_OVERHEAD_S = 3.0        # 每批除了動作以外的時間（RTDE 啟動、等靜止、分析）；12/10 實測每批約 139.9 s、動作預估 136.8 s
+                              # 要是 ≥ 0 的數，否則拒絕執行
 CONVERGE_JOINTS = (0, 1, 2)   # 判定軸（手腕 J3～J5 溫度只記錄：Tc、τ02 的溫度係數小，而且手腕要 55～73 分鐘才平衡）
 
 # B30 = B / (1 + k·(T − T_REF_C))，T 是該批該軸的平均溫度：照算、照存，只記錄、不判定。
@@ -174,19 +177,37 @@ def stop_rule_problems():
         bad.append(f"MIN_BLOCKS = {MIN_BLOCKS!r} 要是 ≥ 1 的整數")
     if not (_is_pos_num(MAX_MINUTES) and MAX_MINUTES <= MAX_MINUTES_LIMIT):
         bad.append(f"MAX_MINUTES = {MAX_MINUTES!r} 要是 0～{MAX_MINUTES_LIMIT:g} 的正數")
+    if not (isinstance(BLOCK_OVERHEAD_S, (int, float)) and not isinstance(BLOCK_OVERHEAD_S, bool)
+            and math.isfinite(BLOCK_OVERHEAD_S) and BLOCK_OVERHEAD_S >= 0):
+        bad.append(f"BLOCK_OVERHEAD_S = {BLOCK_OVERHEAD_S!r} 要是 ≥ 0 的數 [s]")
     if not (isinstance(CONVERGE_JOINTS, (tuple, list)) and len(CONVERGE_JOINTS) > 0
             and all(_is_int(j) and 0 <= j <= 5 for j in CONVERGE_JOINTS)):
         bad.append(f"CONVERGE_JOINTS = {CONVERGE_JOINTS!r} 要是 0～5 的軸號，至少一軸")
     return bad
 
 
-def max_blocks_within(max_minutes, t_block_s, overhead_s=BLOCK_OVERHEAD_S):
+def max_blocks_within(max_minutes, t_block_s, overhead_s=None):
     """
     max_minutes 內最多跑幾批：每批實際約 t_block_s + overhead_s 秒，第 k 批結束時「再跑一批會超過」就不送，
-    所以 = 1 + floor((max_minutes·60 − t_block_s) / (t_block_s + overhead_s))，至少 1。
-    跑的時候另外用實際經過的時間檢查（main），某批比預估慢也不會超過。
+    所以 = 1 + floor((max_minutes·60 − t_block_s) / (t_block_s + overhead_s))，至少 1。overhead_s 預設是 BLOCK_OVERHEAD_S（呼叫時才讀）。
+    跑的時候另外用實際經過的時間檢查（main）：每批都比預估慢時也不會超過；只有最後一批突然比前一批慢
+    （例如 RTDE 啟動慢）時，可能稍微超過。
     """
+    if overhead_s is None:
+        overhead_s = BLOCK_OVERHEAD_S
     return max(1, 1 + int(math.floor((max_minutes * 60.0 - t_block_s) / (t_block_s + overhead_s))))
+
+
+def time_limit_result(n_blocks):
+    """
+    達最長時間時的結果。健康指標把「達最長時間」開頭的結果當成熱機（health_index.WARM_OK），
+    所以還不到最少批數（MAX_MINUTES 設得太短、每批又比預估慢）時不標「達最長時間」。
+    最少批數和 main() 開始前的檢查一樣用 max(MIN_BLOCKS, N_RATE_BLOCKS)（預設 6）。
+    """
+    n_min = max(MIN_BLOCKS, N_RATE_BLOCKS)
+    if n_blocks < n_min:
+        return f"停止（時間不足：只跑了 {n_blocks} 批，未達最少 {n_min} 批）"
+    return f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"
 
 
 def temperature_abort(result, limit_c):
@@ -324,9 +345,9 @@ def main():
             if TEST_STAGE == "FULL":                   # 看實際經過的時間：再跑一批會超過 MAX_MINUTES 就不送
                 dur = el - (history[-2]["t_min"] if len(history) > 1 else 0.0)
                 if el + max(dur, t_block / 60.0) > MAX_MINUTES:
-                    result = f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"; break
+                    result = time_limit_result(len(history)); break
         else:
-            result = "QUICK 完成" if TEST_STAGE == "QUICK" else f"達最長時間 {MAX_MINUTES:.0f} 分鐘，溫度未穩定"
+            result = "QUICK 完成" if TEST_STAGE == "QUICK" else time_limit_result(len(history))
     except KeyboardInterrupt:
         vm.send_abort(ROBOT_IP)
         result = "中止（Ctrl+C）"
@@ -366,6 +387,9 @@ def main():
     if result.startswith("達最長時間"):
         print(f"{MAX_MINUTES:.0f} 分鐘內溫度沒有穩定（室溫在變？）：手臂已經熱了，仍可接著跑 ur5_six_axis_ident.py；"
               "請記下室溫與開機時間。")
+    if result.startswith("停止（時間不足"):
+        print(f"MAX_MINUTES（{MAX_MINUTES:g} 分鐘）內跑不到 {max(MIN_BLOCKS, N_RATE_BLOCKS)} 批（每批比預估慢）：這次不算暖機完成，"
+              "請加大 MAX_MINUTES 再跑。")
 
 
 if __name__ == "__main__":
