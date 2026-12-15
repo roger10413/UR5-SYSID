@@ -234,15 +234,13 @@ def _axes_style(ax):
 def plot_pick_six(table, out):
     """
     六軸 × (Tc, τ̄_f)：x 軸是量測順序（等間距、刻度寫開始時間），六軸定速一條線、取放點；
-    中間間隔超過 MAX_BRACKET_MIN（午餐）的地方畫虛線、不連線。
+    中間間隔超過 MAX_BRACKET_MIN（午餐）的地方不連線（不畫分隔線）。
     """
     plt = hx._setup_mpl()
     c_six, c_pick = hx.COL["series"], "#e8711a"
     order = run_order(table)
     pos = {(kind, round(t, 6)): i for i, (t, kind, _) in enumerate(order)}
     xs = lambda kind, ts: np.array([pos[(kind, round(t, 6))] for t in ts])
-    t_all = np.array([o[0] for o in order])
-    gaps = np.flatnonzero(np.diff(t_all) > MAX_BRACKET_MIN)            # 午餐：在兩個位置中間畫分隔線
     fig, axes = plt.subplots(6, 2, figsize=(13, 17), sharex=True)
     for j in range(6):
         s, p = table[j]["six"], table[j]["pick"]
@@ -259,18 +257,11 @@ def plot_pick_six(table, out):
             xp = xs("pick", [x["t"] for x in p])
             ax.errorbar(xp, [x[key] for x in p], yerr=np.nan_to_num([x[ksd] for x in p]), color=c_pick, marker="s", ms=7,
                         lw=0, elinewidth=1.5, capsize=3, label="取放（搬運段）")
-            for g in gaps:
-                ax.axvline(g + 0.5, color=hx.COL["grid"], lw=1.5, ls="--")
             ax.set_ylabel(f"J{j} {name}")
             _axes_style(ax)
     axes[0, 0].set_title("Tc")
     axes[0, 1].set_title(r"$\bar{\tau}_f$（取放可比的速度上，摩擦力矩的平均）")
     axes[0, 1].legend(loc="best", frameon=False)
-    for g in gaps:
-        for ax in axes[0]:
-            # 標在圖框內、壓在虛線上（白底）：放在圖框上緣會和右欄較長的標題重疊
-            ax.text(g + 0.5, 0.98, "午休", transform=ax.get_xaxis_transform(), ha="center", va="top",
-                    color=hx.COL["ink2"], fontsize=10, bbox=dict(facecolor="white", edgecolor="none", pad=1.5))
     labels = [f"{hm}\n{'六軸' if kind == 'six' else '取放'}" for _, kind, hm in order]
     for ax in axes[-1]:
         ax.set_xticks(range(len(order)))
