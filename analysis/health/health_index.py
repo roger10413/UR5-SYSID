@@ -14,8 +14,11 @@ UR5 關節健康指標（摩擦）：定義與分析流程
            不靠摩擦模型；重力（只跟位置有關）和科氏力（跟速度平方成正比）在正反相減時消掉。
    2. Tc ：0.05～0.20 rad/s 五檔回歸 τ = B·qd + C·方向、正反合併的 Tc（同 ur5_six_axis_ident.analyze_constvel）。
    3. B30：同一回歸的 B。
-   三個都換算到 30 °C：X30 = X / (1 + k·(T − 30))；T 是用到的定速段樣本的平均關節溫度，k 見 TEMP_COEF。
-   判定用：J0～J2 三個都用；J3～J5 用 τ02、Tc（手腕的 B 同日重複差 3～4%，只記錄）。
+   4. τ20：0.20 rad/s 的摩擦力矩，算法同 τ02（hi-v2 起）。≈ Tc + B·0.20，手腕有 22～26% 是黏滯項，
+           B 變（潤滑）它也會變，但不必除以速度差，雜訊和 Tc 差不多（手腕同日重複 0.6～2.1%，B 是 3.7～10.7%）。
+   四個都換算到 30 °C：X30 = X / (1 + k·(T − 30))；T 是用到的定速段樣本的平均關節溫度，k 見 TEMP_COEF。
+   判定用：τ02、Tc 六軸都用；B30 用 J0～J2（手腕的 B 同日重複差 4～11%，只記錄，照樣鑑別）；
+           τ20 用 J3～J5（補上手腕看潤滑的指標；J0～J2 由 B30 負責，τ20 只記錄）。
 
    為什麼這樣選（11/26、11/30 六軸定速 FULL，熱機的 5 次）：
    - τ02、Tc 同日重複差 0.1～0.7%（J5 約 2.4%）；B 約 2～4%。B 是高、低速摩擦的差除以速度差，雜訊被放大。
@@ -71,10 +74,11 @@ import constvel_fit as cf   # noqa: E402  定速回歸（analyze_angle_window、
 # 指標定義（改了速度組或配對方式就換 HI_VERSION，快取會全部重算）
 # ============================================================
 
-HI_VERSION = "hi-v1"
+HI_VERSION = "hi-v2"   # hi-v1 → hi-v2（12/15）：加 τ20，手腕 J3～J5 判定；其他不變
 POSE = "SIX"
 FIT_SPEEDS = (0.05, 0.08, 0.12, 0.16, 0.20)      # B、Tc 的回歸速度（同暖機程式 BLOCK_SPEEDS）
 LOW_SPEED = 0.02                                  # τ02 的速度
+HIGH_SPEED = 0.20                                 # τ20 的速度（FULL 的最高檔）
 CURVE_SPEEDS = tuple(cf.SPEED_LEVELS)            # 摩擦曲線（FULL 的九檔）
 MIN_FIT_SEG = 2 * len(FIT_SPEEDS)                 # FULL 每個方向每軸應有 10 段（五檔 × 升速、降速兩趟）
 T_REF_C = 30.0
@@ -85,12 +89,12 @@ WARM_OK = ("暖機完成", "達最長時間")               # 暖機程式 FULL 
 MIN_BASE_DAYS = 3                                 # 基準至少幾天才用跨天標準差算 MDC
 DEFAULT_ROBOT = "UR5-2022"
 
-HIS = ("tau02", "Tc", "B")
-HI_LABEL = {"tau02": "τ_f(0.02)", "Tc": "Tc", "B": "B30"}
-HI_UNIT = {"tau02": "N·m", "Tc": "N·m", "B": "N·m·s/rad"}
-JUDGE = {"tau02": (0, 1, 2, 3, 4, 5), "Tc": (0, 1, 2, 3, 4, 5), "B": (0, 1, 2)}
-T_KEY = {"tau02": "T_low", "Tc": "T_fit", "B": "T_fit"}
-SE_KEY = {"tau02": "se_tau02", "Tc": "sd_Tc", "B": "sd_B"}
+HIS = ("tau02", "Tc", "B", "tau20")
+HI_LABEL = {"tau02": "τ_f(0.02)", "Tc": "Tc", "B": "B30", "tau20": "τ_f(0.20)"}
+HI_UNIT = {"tau02": "N·m", "Tc": "N·m", "B": "N·m·s/rad", "tau20": "N·m"}
+JUDGE = {"tau02": (0, 1, 2, 3, 4, 5), "Tc": (0, 1, 2, 3, 4, 5), "B": (0, 1, 2), "tau20": (3, 4, 5)}
+T_KEY = {"tau02": "T_low", "Tc": "T_fit", "B": "T_fit", "tau20": "T_high"}
+SE_KEY = {"tau02": "se_tau02", "Tc": "sd_Tc", "B": "sd_B", "tau20": "se_tau20"}
 
 # 溫度係數 k [1/°C]：X30 = X / (1 + k·(T − 30))。
 #   B 的 J0～J2 = 暖機程式 B_TEMP_COEF（11/30 擬合；測試會比對兩者相同）。
@@ -101,6 +105,9 @@ TEMP_COEF = {
     "B":     (-0.033, -0.043, -0.041, -0.014, -0.015, -0.021),
     "Tc":    (-0.0069, -0.0046, -0.0123, 0.0, 0.0, 0.0),
     "tau02": (-0.0061, -0.0060, -0.0083, -0.0022, +0.0025, 0.0),
+    # τ20（12/15）：11/26、11/30、12/10 全部紀錄（含 11/26 09:05 冷機）以同一方法擬合；J4 −0.11±0.09 設 0。
+    #   J1 −2.64±1.23 剛好過 2 倍標準差，不準；冷卻測試後和其他係數一起重估。
+    "tau20": (-0.0135, -0.0264, -0.0258, -0.0043, 0.0, -0.0062),
 }
 
 RUN_RE = re.compile(r"^six_constvel_(?P<pose>[a-z0-9]+)_p(?P<payload>\d+)_full_(?P<ts>\d{8}_\d{6})$")
@@ -110,11 +117,11 @@ NAN = float("nan")
 RUN_COLS = ["run_id", "day", "time", "robot", "payload_kg", "eligible", "reason", "room_temp_c", "power_on", "note",
             "joint"]
 RAW_COLS = ["T_fit", "T_low", "tau02", "se_tau02", "n_tau02", "Tc", "sd_Tc", "B", "sd_B", "B_pos", "B_neg",
-            "n_fit_pos", "n_fit_neg"]
-COMP_COLS = ["tau02_30", "se_tau02_30", "Tc_30", "se_Tc_30", "B_30", "se_B_30"]
+            "n_fit_pos", "n_fit_neg", "T_high", "tau20", "se_tau20", "n_tau20"]
+COMP_COLS = ["tau02_30", "se_tau02_30", "Tc_30", "se_Tc_30", "B_30", "se_B_30", "tau20_30", "se_tau20_30"]
 CURVE_COLS = [f"tauf_{v:g}" for v in CURVE_SPEEDS] + [f"se_tauf_{v:g}" for v in CURVE_SPEEDS]
 META_COLS = ["csv_path", "csv_size", "csv_mtime", "k_axis", "hi_version"]
-INT_COLS = {"n_tau02", "n_fit_pos", "n_fit_neg", "joint", "eligible", "csv_size", "csv_mtime"}
+INT_COLS = {"n_tau02", "n_tau20", "n_fit_pos", "n_fit_neg", "joint", "eligible", "csv_size", "csv_mtime"}
 
 class HealthDataError(Exception):
     """資料本身的問題（找不到六軸定速 FULL、health_notes.json 格式錯）：印出原因就好，不印 traceback。"""
@@ -362,6 +369,8 @@ def run_indicators(path, k_axis=cf.K_AXIS, center_deg=None):
             curve[v] = (m, se)
             if abs(v - LOW_SPEED) < 1e-9:
                 row.update(tau02=m, se_tau02=se, n_tau02=n, T_low=_mean_finite(temps[idx]) if n else NAN)
+            if abs(v - HIGH_SPEED) < 1e-9:
+                row.update(tau20=m, se_tau20=se, n_tau20=n, T_high=_mean_finite(temps[idx]) if n else NAN)
         row["curve"] = curve
         out[j] = row
     return out
@@ -401,7 +410,7 @@ def make_rows(run, raw, ok, why, notes, coef=TEMP_COEF, k_axis=cf.K_AXIS):
         if n_fit < MIN_FIT_SEG:
             good, reason = False, f"{why}；定速段數不足（{rj.get('n_fit_pos', 0)}/{rj.get('n_fit_neg', 0)}，"\
                                   f"每個方向要 {MIN_FIT_SEG}）"
-        elif not (math.isfinite(_fnum(rj.get("T_fit"))) and math.isfinite(_fnum(rj.get("T_low")))):
+        elif not all(math.isfinite(_fnum(rj.get(k))) for k in ("T_fit", "T_low", "T_high")):
             reason = f"{why}；溫度讀不到（有溫度係數的指標不算）"
         row = dict(run_id=run["run_id"], day=run["t0"].date().isoformat(), time=run["t0"].strftime("%H:%M:%S"),
                    robot=str(notes.get("robot") or DEFAULT_ROBOT), payload_kg=run["payload_kg"],
@@ -641,7 +650,7 @@ def plot_trend(sk, rows, daily, base, out_png):
     """每軸 × 每個指標一格：每天的值（實心，誤差棒 = 標準誤）、合格各次（空心，同一個 x）、基準平均與 ± MDC。"""
     plt = _setup_mpl()
     import matplotlib.dates as mdates
-    fig, axs = plt.subplots(len(HIS), 6, figsize=(21, 10.5), sharex=True)
+    fig, axs = plt.subplots(len(HIS), 6, figsize=(21, 3.5 * len(HIS)), sharex=True)
     days = sorted({d["day"] for d in daily if d["series"] == sk})
     xs = [date.fromisoformat(d) for d in days]
     leg = {}                                    # 整張圖一個圖例：每種記號取第一個用到它的格子（判定用的是藍色）

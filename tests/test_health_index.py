@@ -121,8 +121,13 @@ class Indicators(Base):
             tau02 = sim.TC_TRUE[j] + 0.02 * sim.B_TRUE[j]
             self.assertAlmostEqual(r["tau02"] / tau02, 1.0, delta=0.005, msg=f"J{j} τ02")
             self.assertEqual(r["n_tau02"], 2, f"J{j} 0.02 有升、降兩對")
+            tau20 = sim.TC_TRUE[j] + 0.20 * sim.B_TRUE[j]
+            self.assertAlmostEqual(r["tau20"] / tau20, 1.0, delta=0.005, msg=f"J{j} τ20")
+            self.assertEqual(r["n_tau20"], 2, f"J{j} 0.20 有升、降兩對")
+            self.assertEqual(r["tau20"], r["curve"][hi.HIGH_SPEED][0], f"J{j} τ20 就是摩擦曲線 0.20 那一點")
             self.assertAlmostEqual(r["T_fit"], 30.0)
             self.assertAlmostEqual(r["T_low"], 30.0)
+            self.assertAlmostEqual(r["T_high"], 30.0)
 
     def test_curve_matches_linear_model(self):
         for j in range(6):
@@ -179,7 +184,7 @@ class Indicators(Base):
         p = variant(self.base, os.path.join(self.tmp.name, "x103.csv"), scale=1.03)
         raw = hi.run_indicators(p)
         for j in range(6):
-            for k in ("tau02", "Tc", "B"):
+            for k in hi.HIS:
                 self.assertAlmostEqual(raw[j][k] / self.raw[j][k], 1.03, places=6, msg=f"J{j} {k}")
 
 
@@ -205,7 +210,7 @@ class Temperature(Base):
             p = variant(self.base, os.path.join(self.tmp.name, f"t_{name}.csv"), temp_col=col)
             raw = hi.run_indicators(p)
             for j in range(6):
-                self.assertTrue(math.isnan(raw[j]["T_fit"]) and math.isnan(raw[j]["T_low"]), f"{name} J{j}")
+                self.assertTrue(all(math.isnan(raw[j][t]) for t in ("T_fit", "T_low", "T_high")), f"{name} J{j}")
                 c = hi.compensated(raw[j], j)
                 for k in hi.HIS:
                     if hi.TEMP_COEF[k][j]:
@@ -219,9 +224,24 @@ class Temperature(Base):
         self.assertEqual(hi.T_REF_C, wf.T_REF_C)
         self.assertEqual(sorted(set(wu.BLOCK_SPEEDS)), list(hi.FIT_SPEEDS))
         self.assertIn(hi.LOW_SPEED, six.SPEED_LEVELS)
+        self.assertIn(hi.HIGH_SPEED, six.SPEED_LEVELS)
+        self.assertEqual(hi.HIGH_SPEED, max(hi.FIT_SPEEDS))      # τ20 用的是 B、Tc 回歸速度的最高檔
         self.assertEqual(hi.MIN_FIT_SEG, 2 * len(hi.FIT_SPEEDS))
         for k in hi.HIS:
             self.assertEqual(len(hi.TEMP_COEF[k]), 6)
+
+    def test_hi_v2_definition(self):
+        """hi-v2：τ02、Tc 六軸判定；B30 只判 J0～J2（手腕照樣鑑別、記錄）；τ20 只判手腕 J3～J5。"""
+        self.assertEqual(hi.HI_VERSION, "hi-v2")
+        self.assertEqual(hi.HIS, ("tau02", "Tc", "B", "tau20"))
+        self.assertEqual(hi.JUDGE["tau02"], tuple(range(6)))
+        self.assertEqual(hi.JUDGE["Tc"], tuple(range(6)))
+        self.assertEqual(hi.JUDGE["B"], (0, 1, 2))
+        self.assertEqual(hi.JUDGE["tau20"], (3, 4, 5))
+        for k in hi.HIS:
+            self.assertIn(hi.T_KEY[k], hi.RAW_COLS)
+            self.assertIn(hi.SE_KEY[k], hi.RAW_COLS)
+            self.assertIn(f"{k}_30", hi.COMP_COLS)
 
 
 def read_text(path):
@@ -325,7 +345,7 @@ def daily_rows(spec):
     for day, j, k, vals, se in spec:
         for n, v in enumerate(vals):
             r = dict(robot="UR5-2022", payload_kg=1.3, day=day, joint=j, eligible=1, run_id=f"{day}-{n}",
-                     T_fit=30.0, T_low=30.0)
+                     T_fit=30.0, T_low=30.0, T_high=30.0)
             for kk in hi.HIS:
                 r[f"{kk}_30"], r[f"se_{kk}_30"] = (v, se) if kk == k else (float("nan"), float("nan"))
             rows.append(r)
