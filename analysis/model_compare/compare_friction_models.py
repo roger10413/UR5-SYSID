@@ -8,7 +8,10 @@
   M1：同 M0，x 改用指令速度（±速度檔）
   M2：冪次 τ = B·|v|^α·方向 + C·方向，x = 指令速度，九檔全用；α 每軸固定（全部資料合併掃描取殘差最小）
   M3：同 M1，加權最小平方，每檔權重 = 1 / 該檔段平均力矩的同日重複變異（三天合併）
-  溫度：Tc、B、τ_f(0.20) 分別用 k、k/2、0 換算到 30 °C（k = health_index.TEMP_COEF）
+  M5：Madsen 等（2020, Control Eng. Practice 101:104462）的速度項 τ = B·v − B2·|v|·v + C，x = 指令速度，九檔全用
+  溫度：Tc、B、τ_f(0.20) 分別用 k、k/2、0 換算到 30 °C（k = health_index.TEMP_COEF）；
+        另試「溫度只影響黏滯項」（Madsen 2020）：τ(0.20) = Tc（不換算）+ 黏滯項 /(1 + k_B·(T − 30))（M1、M5；
+        M5 的黏滯項借用線性 B 的係數 k_B，只是近似）
 
 指標：
   同日 CV% = 同日重複合併標準差 s_w ÷ 總平均
@@ -94,34 +97,39 @@ def load_segments(data_root, out_root, refresh):
 
 
 # ------------------------------------------------------------ 回歸
-def fit_dir(x, y, d, w=None):
-    """τ = B·x + C·d（x 已帶方向）。回傳 (B, C, 殘差)。"""
-    X = np.column_stack([x, np.full(len(x), float(d))])
+def fit_dir(cols, y, d, w=None):
+    """τ = Σ bᵢ·colᵢ + C·d（各欄已帶方向）。回傳 (係數 [b…, C], 殘差)。"""
+    X = np.column_stack(list(cols) + [np.full(len(y), float(d))])
     if w is not None:
         sw = np.sqrt(w)
         coef, *_ = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)
     else:
         coef, *_ = np.linalg.lstsq(X, y, rcond=None)
-    return coef[0], coef[1], y - X @ coef
+    return coef, y - X @ coef
 
 
-def fit_run(g, speeds, xkind, alpha=1.0, weights=None):
-    """一次 × 一軸的段落 g → dict(B, Tc, T, rms, sse)。xkind = 'qd'（實際）或 'cmd'（指令）。"""
+def fit_run(g, speeds, xkind, alpha=1.0, weights=None, quad=False):
+    """
+    一次 × 一軸的段落 g → dict(B, B2, Tc, T, rms, sse)。xkind = 'qd'（實際）或 'cmd'（指令）。
+    quad = True：Madsen 等（2020）的速度項 τ = B·v − B2·|v|·v + C（B2 > 0 時曲線往下彎），回傳的 B2 照這個正負號。
+    """
     out, res_all, temps, ns = {}, [], [], []
     for d in (+1, -1):
         s = g[(g["d"] == d) & g["v"].round(6).isin([round(v, 6) for v in speeds])]
-        if s["v"].nunique() < 2:
+        if s["v"].nunique() < (3 if quad else 2):
             return None
         x = s["qd"].to_numpy() if xkind == "qd" else d * s["v"].to_numpy() ** alpha
+        cols = [x, -np.abs(x) * x] if quad else [x]
         w = None if weights is None else s["v"].round(6).map(weights).to_numpy(float)
-        B, C, res = fit_dir(x, s["tau"].to_numpy(), d, w)
-        out[d] = (B, C)
+        coef, res = fit_dir(cols, s["tau"].to_numpy(), d, w)
+        out[d] = coef
         res_all.append(res)
         temps += list(s["T"] * s["n"])
         ns += list(s["n"])
     res = np.concatenate(res_all)
     T = np.nansum(temps) / np.sum(ns)
-    return dict(B=0.5 * (out[1][0] + out[-1][0]), Tc=0.5 * (out[1][1] + out[-1][1]), T=T,
+    avg = 0.5 * (out[1] + out[-1])
+    return dict(B=avg[0], B2=avg[1] if quad else 0.0, Tc=avg[-1], T=T,
                 rms=float(np.sqrt(np.mean(res ** 2))), sse=float(np.sum(res ** 2)))
 
 
@@ -193,19 +201,31 @@ def main(argv=None):
             day = run_day[run]
             fits = {"M0": fit_run(g, FIT, "qd"), "M1": fit_run(g, FIT, "cmd"),
                     "M2": fit_run(g, ALL, "cmd", alpha_best[j]),
-                    "M3": fit_run(g, FIT, "cmd", weights=wts[j])}
+                    "M3": fit_run(g, FIT, "cmd", weights=wts[j]),
+                    "M5": fit_run(g, ALL, "cmd", quad=True)}
             for m, f in fits.items():
-                rec.append(dict(method=m, joint=j, run=run, day=day, B=f["B"], Tc=f["Tc"], T=f["T"], rms=f["rms"]))
+                rec.append(dict(method=m, joint=j, run=run, day=day, B=f["B"], B2=f["B2"], Tc=f["Tc"], T=f["T"],
+                                rms=f["rms"]))
             rec.append(dict(method="M2", joint=j, run=run, day=day, quantity="tau_hat20",
                             value=fits["M2"]["Tc"] + fits["M2"]["B"] * 0.20 ** alpha_best[j]))
+            # 溫度只換算黏滯項（Madsen 2020）：τ(0.20) = Tc（不換算）+ 黏滯項（用 B 的係數換算）
+            kB = hx.TEMP_COEF["B"][j]
+            for m, visc in (("M1", fits["M1"]["B"] * 0.20),
+                            ("M5", fits["M5"]["B"] * 0.20 - fits["M5"]["B2"] * 0.04)):
+                f = fits[m]
+                rec.append(dict(method=m, joint=j, run=run, day=day, quantity="tau20_visc_only",
+                                value=f["Tc"] + hx.compensate(visc, f["T"], kB)))
+                rec.append(dict(method=m, joint=j, run=run, day=day, quantity="tau_hat20_raw",
+                                value=f["Tc"] + visc))
             t20, T20 = tau20(g)
             rec.append(dict(method="direct", joint=j, run=run, day=day, quantity="tau20", value=t20, T=T20))
             # M1 只用 0.05～0.20 時，在九檔上的殘差（看曲線彎曲）
             m1all = fit_run(g, ALL, "cmd")
-            rms_info.setdefault(j, []).append((fits["M1"]["rms"], m1all["rms"], fits["M2"]["rms"]))
+            rms_info.setdefault(j, []).append((fits["M1"]["rms"], m1all["rms"], fits["M2"]["rms"], fits["M5"]["rms"]))
             if j in LOW_RANGE:
                 lo = [v for v in ALL if LOW_RANGE[j][0] - 1e-9 <= v <= LOW_RANGE[j][1] + 1e-9]
-                for m, kw in (("M1", dict(xkind="cmd")), ("M2", dict(xkind="cmd", alpha=alpha_best[j]))):
+                for m, kw in (("M1", dict(xkind="cmd")), ("M2", dict(xkind="cmd", alpha=alpha_best[j])),
+                              ("M5", dict(xkind="cmd", quad=True))):
                     bl = fit_run(g, lo, **kw)["B"]
                     bh = fit_run(g, FIT, **kw)["B"]
                     rec.append(dict(method=m, joint=j, run=run, day=day, quantity="B_low_over_high", value=bl / bh))
@@ -237,22 +257,26 @@ def main(argv=None):
                      for k, v in (("mean", mean), ("cv_within_pct", cv), ("mdc_pct", mdc))])
 
     for j in range(6):
-        for m in ("M0", "M1", "M2", "M3"):
+        for m in ("M0", "M1", "M2", "M3", "M5"):
             sub = raw[(raw["method"] == m) & (raw["joint"] == j) & raw["B"].notna()]
             for qty in ("Tc", "B"):
                 k = hx.TEMP_COEF["Tc" if qty == "Tc" else "B"][j]
                 for kn, kk in (("k", k), ("k/2", k / 2), ("0", 0.0)):
-                    if m in ("M2", "M3") and kn != "k":
+                    if m in ("M2", "M3") and kn != "k" or m == "M5" and kn == "k/2":
                         continue
                     s = sub.assign(val=[hx.compensate(x, T, kk) for x, T in zip(sub[qty], sub["T"])])
                     add(m, j, f"{qty}[{kn}]", s)
         s = raw[(raw["method"] == "M2") & (raw["joint"] == j) & (raw.get("quantity") == "tau_hat20")]
         add("M2", j, "tau_hat20[raw]", s.assign(val=s["value"]))
+        for m in ("M1", "M5"):
+            for q, name in (("tau20_visc_only", "tau20_visc_only"), ("tau_hat20_raw", "tau_hat20[raw]")):
+                s = raw[(raw["method"] == m) & (raw["joint"] == j) & (raw.get("quantity") == q)]
+                add(m, j, name, s.assign(val=s["value"]))
         s = raw[(raw["method"] == "direct") & (raw["joint"] == j) & (raw.get("quantity") == "tau20")]
         k = hx.TEMP_COEF["tau20"][j]
         for kn, kk in (("k", k), ("k/2", k / 2), ("0", 0.0)):
             add("direct", j, f"tau20[{kn}]", s.assign(val=[hx.compensate(x, T, kk) for x, T in zip(s["value"], s["T"])]))
-        for m in ("M1", "M2"):
+        for m in ("M1", "M2", "M5"):
             s = raw[(raw["method"] == m) & (raw["joint"] == j) & (raw.get("quantity") == "B_low_over_high")]
             if len(s):
                 long += [dict(method=m, joint=j, quantity="B_low_over_high", metric=k, value=f(s["value"]))
@@ -261,6 +285,7 @@ def main(argv=None):
         long += [dict(method="M1", joint=j, quantity="rms_fit5", metric="mean", value=r[:, 0].mean()),
                  dict(method="M1", joint=j, quantity="rms_all9_linear", metric="mean", value=r[:, 1].mean()),
                  dict(method="M2", joint=j, quantity="rms_all9", metric="mean", value=r[:, 2].mean()),
+                 dict(method="M5", joint=j, quantity="rms_all9", metric="mean", value=r[:, 3].mean()),
                  dict(method="M2", joint=j, quantity="alpha", metric="value", value=alpha_best[j])]
         for v, w in wts[j].items():
             long.append(dict(method="M3", joint=j, quantity=f"weight_{v:g}", metric="value", value=w))
@@ -276,7 +301,7 @@ def main(argv=None):
     lines = [f"# 摩擦鑑別做法比較（{len(run_day)} 次、{len(set(run_day.values()))} 天）", ""] + [f"- {n}" for n in notes]
     lines += ["", f"- M2 的 α：" + "、".join(f"J{j} {alpha_best[j]:.2f}" for j in range(6)), ""]
     for title, qtys in (("Tc", ["Tc[k]", "Tc[k/2]", "Tc[0]"]), ("B", ["B[k]", "B[k/2]", "B[0]"]),
-                        ("τ_f(0.20)", ["tau20[k]", "tau20[k/2]", "tau20[0]", "tau_hat20[raw]"])):
+                        ("τ_f(0.20)", ["tau20[k]", "tau20[k/2]", "tau20[0]", "tau_hat20[raw]", "tau20_visc_only"])):
         for metric, name in (("cv_within_pct", "同日 CV%"), ("mdc_pct", "跨天 MDC%")):
             lines += [f"## {title}：{name}", "", pivot(qtys, metric).to_markdown(), ""]
     s = res[res["quantity"] == "B_low_over_high"].pivot_table(index="joint", columns=["method", "metric"], values="value")
