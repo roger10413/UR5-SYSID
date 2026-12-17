@@ -44,6 +44,11 @@ STEP = 125                   # 時間線每 125 筆取一點（約 1 秒）
 MIN_RISE_C = 2.0             # 場次內溫升小於這個不擬合
 KINDS = (("six_warmup_", "暖機"), ("six_constvel_", "六軸"), ("pick_place_", "取放"))
 SESSION_COLORS = (hx.COL["series"], "#e8711a", "#6a3d9a", "#2a9d8f")
+# 圖的標題、實際停止線的圖例（其他天的分析可以改掉，例如 12/17 是第三版自己停的）
+TITLE = "12/10 暖機與後續量測的溫度時間線"
+STOP_LABEL = "暖機程式實際停止（第二版，看 B30）"
+PNG_NAME = "warmup_thermal_1210.png"
+LIVE_LABEL = "第三版：連續時間線第一次成立（已在暖機後的量測上）"
 
 
 def kind_of(name):
@@ -349,7 +354,7 @@ def main():
                          six=[((p["t"] - s["start"]).total_seconds() / 60.0, p["B"]) for p in six_here]))
 
     replay_histories(log)
-    png = os.path.join(out_dir, "warmup_thermal_1210.png")
+    png = os.path.join(out_dir, PNG_NAME)
     plot(data, png)
     log(f"\n圖：{png}")
     with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as fh:
@@ -424,12 +429,12 @@ def plot(data, out_png):
             ax.spines[side].set_visible(False)
     gray = hx.COL["ink2"]
     h, _ = axes[0].get_legend_handles_labels()
-    h += [Line2D([], [], color=crit, lw=1.4, label="暖機程式實際停止（第二版，看 B30）"),
-          Line2D([], [], color=gray, lw=1.4, ls="--", label="第三版：連續時間線第一次成立（已在暖機後的量測上）"),
+    h += [Line2D([], [], color=crit, lw=1.4, label=STOP_LABEL),
+          Line2D([], [], color=gray, lw=1.4, ls="--", label=LIVE_LABEL),
           Line2D([], [], color=gray, lw=1.6, ls=":", label="第三版：擬合曲線上判定（冷機開始的預估）")]
     axes[0].legend(handles=h, loc="lower right", frameon=True, facecolor="white", edgecolor="none", framealpha=1.0,
                    fontsize=9.5, markerscale=5)                      # 白底：垂直線不穿過文字
-    fig.suptitle("12/10 暖機與後續量測的溫度時間線")
+    fig.suptitle(TITLE)
     fig.tight_layout()
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
