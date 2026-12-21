@@ -10,6 +10,10 @@
     gat+phys           全連接圖上的多頭注意力（計畫書 PI-GAT 的 GAT 部分；注意力自己學哪幾軸相關）
     fullmlp+phys       六軸特徵全部串起來的 MLP（不用圖、但看得到所有軸）
     *-temp             不給關節溫度（溫度消融：看冷機會不會被判成摩擦偏大）
+    pi-phys            只有物理骨幹：g·target_moment/k + Tc(T)·sign + B(T)·qd + o（各軸參數，梯度訓練）
+    pigat-l0／-l1      物理骨幹＋GAT 修正；物理損失 λ = 0／1（λ 越大越逼物理項解釋電流）
+    piindep-l1         物理骨幹＋各軸獨立網路修正，λ = 1
+  PI 模型學到的 Tc、B、溫度係數存在 pi_params.csv（和 hi-v2 的物理鑑別值對照）。
 - 偵測統計量、模擬故障都在 evaluate.py。
 
 電流本身不當輸入，所以某一軸的電流變化只會出現在那一軸的殘差（所有模型都一樣）。
@@ -43,7 +47,22 @@ MODELS = {
     "gnn+phys-temp": ("gnn", True, False),
     "gat+phys": ("gat", True, True),
     "fullmlp+phys": ("fullmlp", True, True),
+    # 物理骨幹＋網路修正（PI：physics-informed），見 PINet
+    "pi-phys": ("pi", True, True),
+    "pigat-l0": ("pi", True, True),
+    "pigat-l01": ("pi", True, True),
+    "pigat-l1": ("pi", True, True),
+    "piindep-l1": ("pi", True, True),
 }
+# PI 模型：(網路修正用的骨幹, 物理損失權重 λ)；骨幹 None = 只有物理項
+PI_CFG = {
+    "pi-phys": (None, 0.0),
+    "pigat-l0": ("gat", 0.0),
+    "pigat-l01": ("gat", 0.1),
+    "pigat-l1": ("gat", 1.0),
+    "piindep-l1": ("indep", 1.0),
+}
+T_REF = 30.0              # 溫度參考（和健康指標相同）
 
 
 def features(X, phys, temp):
@@ -113,6 +132,112 @@ def train(family, xtr, ytr, epochs, seed):
     return model, tot
 
 
+def health_priors():
+    """物理項的初始值：最近一次 health_record 合格量測的 k、Tc_30/k [A]、B_30/k [A·s/rad]（各軸平均）。"""
+    rec = pd.read_csv(gp.latest("health/health_*/health_record.csv"))
+    rec = rec[rec["eligible"].astype(str).str.lower().isin(["true", "1"])]
+    k = np.array([float(s.split("/")[int(j)]) for s, j in zip(rec["k_axis"].astype(str), rec["joint"])])
+    g = rec.assign(k=k).groupby("joint")
+    K = g["k"].mean().reindex(range(6)).to_numpy()
+    tc = (g["Tc_30"].mean() / g["k"].mean()).reindex(range(6)).to_numpy()
+    b = (g["B_30"].mean() / g["k"].mean()).reindex(range(6)).to_numpy()
+    return K, tc, np.clip(b, 0.05, None)          # 手腕 B 有時很小或負，給個下限當初值
+
+
+def phys_inputs(X, K):
+    """物理項用的原始量（不標準化）：target_moment/k [A]、運動方向、實際速度 [rad/s]、溫度 − 30 °C。"""
+    q, qd, tqd, tqdd, tmp, tmom = (X[..., k] for k in range(6))
+    sgn = np.sign(tqd) * (np.abs(tqd) > gp.MOVE_EPS)
+    return np.stack([tmom / K, sgn, qd, tmp - T_REF], axis=-1).astype(np.float32)
+
+
+def _inv_softplus(v):
+    v = torch.as_tensor(np.asarray(v, dtype=np.float32)).clamp_min(1e-4)
+    return torch.log(torch.expm1(v))
+
+
+class PINet(nn.Module):
+    """物理骨幹＋網路修正。
+
+    電流 i_j = g_j·target_moment_j/k_j + Tc_j(T)·sign(target_qd) + B_j(T)·qd + o_j + r_j
+      Tc_j(T) = Tc_j·(1 + ct_j·ΔT)，ct_j ∈ (−5, 5) %/°C
+      B_j(T)  = B_j·(1 + cb_j·ΔT)，cb_j ∈ (−5, 0) %/°C（黏滯越熱越小，Madsen 2020）
+      Tc_j、B_j 用 softplus 保證 ≥ 0；r_j 是網路修正（GAT 或各軸獨立網路，輸出 × 該軸電流標準差）。
+    物理損失：λ·mean((r/σ)²)，逼模型盡量用物理項解釋電流，網路只補物理解釋不了的部分。
+    """
+
+    def __init__(self, fin, backbone, tc0, b0, ys):
+        super().__init__()
+        self.tc = nn.Parameter(_inv_softplus(tc0))
+        self.b = nn.Parameter(_inv_softplus(b0))
+        self.ct = nn.Parameter(torch.zeros(6))
+        self.cb = nn.Parameter(torch.full((6,), -1.386))     # sigmoid = 0.2 → 初值 −1 %/°C
+        self.g = nn.Parameter(torch.ones(6))
+        self.o = nn.Parameter(torch.zeros(6))
+        self.register_buffer("ys", torch.as_tensor(np.asarray(ys, dtype=np.float32)))
+        self.net = build(backbone, fin) if backbone else None
+
+    def coefs(self):
+        return (nn.functional.softplus(self.tc), nn.functional.softplus(self.b),
+                0.05 * torch.tanh(self.ct), -0.05 * torch.sigmoid(self.cb))
+
+    def forward(self, x, p):
+        tc, b, ct, cb = self.coefs()
+        dT = p[..., 3]
+        phys = self.g * p[..., 0] + tc * (1 + ct * dT) * p[..., 1] + b * (1 + cb * dT) * p[..., 2] + self.o
+        r = self.net(x) * self.ys if self.net is not None else torch.zeros_like(phys)
+        return phys, r
+
+    def params_table(self, K):
+        tc, b, ct, cb = (t.detach().numpy() for t in self.coefs())
+        return [{"joint": j, "Tc_A": tc[j], "B_A_s_rad": b[j], "Tc_Nm": tc[j] * K[j], "B_Nm_s_rad": b[j] * K[j],
+                 "ct_pct_per_C": 100 * ct[j], "cb_pct_per_C": 100 * cb[j],
+                 "gain_tmom": float(self.g[j].detach()), "offset_A": float(self.o[j].detach())} for j in range(6)]
+
+
+def train_pi(name, xtr, ptr, ytr, ys, priors, epochs, seed):
+    backbone, lam = PI_CFG[name]
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    K, tc0, b0 = priors
+    model = PINet(xtr.shape[-1], backbone, tc0, b0, ys)
+    opt = torch.optim.AdamW([
+        {"params": [model.tc, model.b, model.ct, model.cb, model.g, model.o], "lr": 1e-2, "weight_decay": 0.0},
+        {"params": model.net.parameters() if model.net is not None else [], "lr": 2e-3, "weight_decay": 1e-4},
+    ])
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)
+    xt, pt, yt = torch.from_numpy(xtr), torch.from_numpy(ptr), torch.from_numpy(ytr.astype(np.float32))
+    yst = model.ys
+    n, bs = len(xt), 1024
+    tot = float("nan")
+    for _ in range(epochs):
+        perm = torch.randperm(n)
+        tot = 0.0
+        model.train()
+        for i in range(0, n, bs):
+            b = perm[i:i + bs]
+            phys, r = model(xt[b], pt[b])
+            fit = (((phys + r - yt[b]) / yst) ** 2).mean()
+            loss = fit + lam * ((r / yst) ** 2).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot += fit.item() * len(b)
+        sched.step()
+        tot /= n
+    model.eval()
+    return model, tot
+
+
+def predict_pi(model, x, p):
+    with torch.no_grad():
+        out = []
+        for i in range(0, len(x), 8192):
+            phys, r = model(torch.from_numpy(x[i:i + 8192]), torch.from_numpy(p[i:i + 8192]))
+            out.append((phys + r).numpy())
+        return np.concatenate(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dataset", nargs="?")
@@ -121,6 +246,7 @@ def main():
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--models", default=",".join(MODELS))
     ap.add_argument("--into", help="把預測加進這個既有的 lodo 資料夾（同一份資料集），不另開新資料夾")
+    ap.add_argument("--outdir", help="新資料夾建在這裡（預設 F:/cluade_code/ur5/gnn/；試跑時指到暫存資料夾）")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     names = [m for m in args.models.split(",") if m]
@@ -147,12 +273,16 @@ def main():
         log = pd.read_csv(out / "train_log.csv").to_dict("records")
         meta["models"] = list(dict.fromkeys(meta["models"] + names))
     else:
-        out = ROOT / "gnn" / f"lodo_{time.strftime('%Y%m%d_%H%M%S')}"
+        out = (Path(args.outdir) if args.outdir else ROOT / "gnn") / f"lodo_{time.strftime('%Y%m%d_%H%M%S')}"
         out.mkdir(parents=True)
         meta = {"dataset": str(path), "epochs": args.epochs, "seeds": args.seeds, "models": names,
                 "days": days, "move_eps": gp.MOVE_EPS}
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    priors = health_priors()
+    pin = phys_inputs(X, priors[0])
+    pi_path = out / "pi_params.csv"
+    pi_rows = pd.read_csv(pi_path).to_dict("records") if pi_path.exists() else []
     for seed in range(args.seeds):
         for name in names:
             family, phys, temp = MODELS[name]
@@ -160,12 +290,21 @@ def main():
                 continue                                   # 線性沒有隨機性
             cont, sgn = features(X, phys, temp)
             P = np.full(Y.shape, np.nan, dtype=np.float32)
+            pi_rows = [r for r in pi_rows if not (r["model"] == name and r["seed"] == seed)]
             for test_day in days:
                 t0 = time.time()
                 tr, te = day != test_day, day == test_day
                 if family == "linear":
                     P[te] = gp.linear_fit_predict(cont[tr], sgn[tr], Y[tr], cont[te], sgn[te])
                     loss = float("nan")
+                elif family == "pi":
+                    sc = gp.Scaler().fit(cont[tr], Y[tr])
+                    xtr, xte = sc.x(cont[tr], sgn[tr]), sc.x(cont[te], sgn[te])
+                    model, loss = train_pi(name, xtr, pin[tr], Y[tr], sc.ys, priors, args.epochs, seed)
+                    P[te] = predict_pi(model, xte, pin[te])
+                    pi_rows += [{"model": name, "seed": seed, "test_day": test_day, **r}
+                                for r in model.params_table(priors[0])]
+                    pd.DataFrame(pi_rows).to_csv(pi_path, index=False)
                 else:
                     sc = gp.Scaler().fit(cont[tr], Y[tr])
                     xtr, xte = sc.x(cont[tr], sgn[tr]), sc.x(cont[te], sgn[te])

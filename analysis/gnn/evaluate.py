@@ -280,7 +280,64 @@ def main():
 
     summarize(R, S, FA, FR, LD, SIG, TE)
     plot(S, FR, LD, out)
+    pi_summary(lodo, out)
     print(f"\n輸出：{out}")
+
+
+def pi_summary(lodo, out):
+    """PI 模型學到的 Tc、B、溫度係數，和 hi-v2 健康指標（30 °C 換算、合格量測平均）對照。"""
+    path = lodo / "pi_params.csv"
+    if not path.exists():
+        return
+    pp = pd.read_csv(path)
+    rec = pd.read_csv(sorted(ROOT.glob("health/health_*/health_record.csv"))[-1])
+    rec = rec[rec["eligible"].astype(str).str.lower().isin(["true", "1"])]
+    hi = rec.groupby("joint")[["Tc_30", "B_30"]].agg(["mean", "std"])
+    rows = []
+    for j in range(6):
+        row = {"joint": j, "hi_Tc30_Nm": hi.loc[j, ("Tc_30", "mean")], "hi_Tc30_sd": hi.loc[j, ("Tc_30", "std")],
+               "hi_B30_Nm_s_rad": hi.loc[j, ("B_30", "mean")], "hi_B30_sd": hi.loc[j, ("B_30", "std")]}
+        for model, g in pp[pp.joint == j].groupby("model"):
+            row[f"{model}_Tc_Nm"] = g["Tc_Nm"].mean()
+            row[f"{model}_Tc_sd"] = g["Tc_Nm"].std()
+            row[f"{model}_B_Nm_s_rad"] = g["B_Nm_s_rad"].mean()
+            row[f"{model}_ct_pct_C"] = g["ct_pct_per_C"].mean()
+            row[f"{model}_cb_pct_C"] = g["cb_pct_per_C"].mean()
+            row[f"{model}_gain"] = g["gain_tmom"].mean()
+        rows.append(row)
+    T = pd.DataFrame(rows)
+    T.to_csv(out / "pi_params_vs_hi.csv", index=False)
+    print("\n== PI 模型學到的物理參數（各測試天、seed 平均）vs hi-v2（30 °C） ==")
+    show = ["joint", "hi_Tc30_Nm", "hi_B30_Nm_s_rad"] + [c for c in T.columns if c.endswith(("_Tc_Nm", "_B_Nm_s_rad"))
+                                                         and not c.startswith("hi")]
+    print(T[show].round(2).to_string(index=False))
+    print("\n溫度係數（%/°C）與 target_moment 增益：")
+    print(T[["joint"] + [c for c in T.columns if c.endswith(("_ct_pct_C", "_cb_pct_C", "_gain"))]]
+          .round(2).to_string(index=False))
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    models = sorted(pp["model"].unique())
+    marks = ["o", "s", "^", "D", "v", "P"]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    for ax, (col, hcol, lab) in zip(axes, (("Tc_Nm", "Tc_30", "Coulomb Tc [N m]"),
+                                           ("B_Nm_s_rad", "B_30", "viscous B [N m s/rad]"))):
+        h = rec.groupby("joint")[hcol].agg(["mean", "std"]).reindex(range(6))
+        ax.errorbar(range(6), h["mean"], yerr=h["std"], fmt="_", color="k", ms=28, mew=2.5, capsize=6,
+                    label="hi-v2 (physics fit, 30 C)")
+        for model, mk in zip(models, marks):
+            g = pp[pp.model == model].groupby("joint")[col].agg(["mean", "min", "max"]).reindex(range(6))
+            ax.errorbar(range(6), g["mean"], yerr=[g["mean"] - g["min"], g["max"] - g["mean"]], fmt=mk,
+                        ms=7, capsize=3, alpha=0.8, label=model)
+        ax.set_xticks(range(6), [f"J{j}" for j in range(6)])
+        ax.set_ylabel(lab)
+        ax.grid(alpha=0.3)
+    axes[0].legend(fontsize=8)
+    fig.suptitle("Friction parameters learned by PI models vs physics health index (bars = range over folds)")
+    fig.tight_layout()
+    fig.savefig(out / "pi_params_vs_hi.png", dpi=150)
+    plt.close(fig)
 
 
 def summarize(R, S, FA, FR, LD, SIG, TE):
@@ -311,6 +368,8 @@ def plot(S, FR, LD, out):
     import matplotlib.pyplot as plt
 
     models = list(dict.fromkeys(S["model"]))
+    # 折線圖只畫主要模型（消融版在 CSV 和印出的表裡）
+    key = [m for m in models if not m.endswith(("-temp", "+Tint"))]
     marks = {"SIX": ("o", "#2f6db5"), "PICK": ("s", "#e8711a"), "WARMUP": ("^", "#7a7a7a")}
 
     # 圖 1：最小可偵測摩擦變化（各測試天的範圍當誤差棒；同一個 x 不錯開，用不同標記）
@@ -346,7 +405,7 @@ def plot(S, FR, LD, out):
         for r, kind in enumerate(kinds):
             for c, site in enumerate(sites):
                 ax = axes[r, c]
-                for model in models:
+                for model in key:
                     v = gl[(gl.kind == kind) & (gl.site == site) & (gl.model == model)]
                     ax.plot(v.mass_kg, v.localize, "o-", label=model)
                 ax.set_title(f"{kind} / {site}")
@@ -366,7 +425,7 @@ def plot(S, FR, LD, out):
     gf = FR.groupby(["kind", "model", "alpha_pct"])["localize"].mean().reset_index()
     fig, axes = plt.subplots(1, len(kinds), figsize=(5.5 * len(kinds), 4.5), sharey=True, squeeze=False)
     for ax, kind in zip(axes[0], kinds):
-        for model in models:
+        for model in key:
             v = gf[(gf.kind == kind) & (gf.model == model)]
             ax.plot(v.alpha_pct, v.localize, "o-", label=model)
         ax.set_title(kind)
