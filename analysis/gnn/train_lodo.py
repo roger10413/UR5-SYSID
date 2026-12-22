@@ -11,8 +11,9 @@
     fullmlp+phys       六軸特徵全部串起來的 MLP（不用圖、但看得到所有軸）
     *-temp             不給關節溫度（溫度消融：看冷機會不會被判成摩擦偏大）
     pi-phys            只有物理骨幹：g·target_moment/k + Tc(T)·sign + B(T)·qd + o（各軸參數，梯度訓練）
-    pigat-l0／-l1      物理骨幹＋GAT 修正；物理損失 λ = 0／1（λ 越大越逼物理項解釋電流）
+    pigat-l0／l01／l03／l1  物理骨幹＋GAT 修正；物理損失 λ = 0／0.1／0.3／1（λ 越大越逼物理項解釋電流）
     piindep-l1         物理骨幹＋各軸獨立網路修正，λ = 1
+    piq-*              同上，物理項多 Madsen 2020 的速度二次項 D·|qd|·qd
   PI 模型學到的 Tc、B、溫度係數存在 pi_params.csv（和 hi-v2 的物理鑑別值對照）。
 - 偵測統計量、模擬故障都在 evaluate.py。
 
@@ -54,16 +55,29 @@ MODELS = {
     "pi-phys": ("pi", True, True),
     "pigat-l0": ("pi", True, True),
     "pigat-l01": ("pi", True, True),
+    "pigat-l03": ("pi", True, True),
     "pigat-l1": ("pi", True, True),
     "piindep-l1": ("pi", True, True),
+    # 物理項多一個 Madsen 2020 的速度二次項 D·|qd|·qd（piq-*）
+    "piq-phys": ("pi", True, True),
+    "piqgat-l0": ("pi", True, True),
+    "piqgat-l01": ("pi", True, True),
+    "piqgat-l03": ("pi", True, True),
+    "piqgat-l1": ("pi", True, True),
 }
-# PI 模型：(網路修正用的骨幹, 物理損失權重 λ)；骨幹 None = 只有物理項
+# PI 模型：(網路修正用的骨幹, 物理損失權重 λ, 有沒有速度二次項)；骨幹 None = 只有物理項
 PI_CFG = {
-    "pi-phys": (None, 0.0),
-    "pigat-l0": ("gat", 0.0),
-    "pigat-l01": ("gat", 0.1),
-    "pigat-l1": ("gat", 1.0),
-    "piindep-l1": ("indep", 1.0),
+    "pi-phys": (None, 0.0, False),
+    "pigat-l0": ("gat", 0.0, False),
+    "pigat-l01": ("gat", 0.1, False),
+    "pigat-l03": ("gat", 0.3, False),
+    "pigat-l1": ("gat", 1.0, False),
+    "piindep-l1": ("indep", 1.0, False),
+    "piq-phys": (None, 0.0, True),
+    "piqgat-l0": ("gat", 0.0, True),
+    "piqgat-l01": ("gat", 0.1, True),
+    "piqgat-l03": ("gat", 0.3, True),
+    "piqgat-l1": ("gat", 1.0, True),
 }
 T_REF = 30.0              # 溫度參考（和健康指標相同）
 
@@ -172,11 +186,15 @@ class PINet(nn.Module):
       Tc_j(T) = Tc_j·(1 + ct_j·ΔT)，ct_j ∈ (−5, 5) %/°C
       B_j(T)  = B_j·(1 + cb_j·ΔT)，cb_j ∈ (−5, 0) %/°C（黏滯越熱越小，Madsen 2020）
       Tc_j、B_j 用 softplus 保證 ≥ 0；r_j 是網路修正（GAT 或各軸獨立網路，輸出 × 該軸電流標準差）。
+    quad=True 時黏滯項改成 (B_j·qd + D_j·|qd|·qd)·(1 + cb_j·ΔT)：Madsen 2020 的速度二次項，
+      D 不限正負（Madsen 的 UR5e 是負的＝凹），溫度係數和黏滯共用。
     物理損失：λ·mean((r/σ)²)，逼模型盡量用物理項解釋電流，網路只補物理解釋不了的部分。
     """
 
-    def __init__(self, fin, backbone, tc0, b0, ys):
+    def __init__(self, fin, backbone, tc0, b0, ys, quad=False):
         super().__init__()
+        self.quad = quad
+        self.d = nn.Parameter(torch.zeros(6))              # quad=False 時不用（不進最佳化器）
         self.tc = nn.Parameter(_inv_softplus(tc0))
         self.b = nn.Parameter(_inv_softplus(b0))
         self.ct = nn.Parameter(torch.zeros(6))
@@ -193,25 +211,30 @@ class PINet(nn.Module):
     def forward(self, x, p):
         tc, b, ct, cb = self.coefs()
         dT = p[..., 3]
-        phys = self.g * p[..., 0] + tc * (1 + ct * dT) * p[..., 1] + b * (1 + cb * dT) * p[..., 2] + self.o
+        qd = p[..., 2]
+        visc = b * qd + (self.d * qd.abs() * qd if self.quad else 0.0)
+        phys = self.g * p[..., 0] + tc * (1 + ct * dT) * p[..., 1] + (1 + cb * dT) * visc + self.o
         r = self.net(x) * self.ys if self.net is not None else torch.zeros_like(phys)
         return phys, r
 
     def params_table(self, K):
         tc, b, ct, cb = (t.detach().cpu().numpy() for t in self.coefs())
+        d = self.d.detach().cpu().numpy() if self.quad else np.full(6, np.nan)
         return [{"joint": j, "Tc_A": tc[j], "B_A_s_rad": b[j], "Tc_Nm": tc[j] * K[j], "B_Nm_s_rad": b[j] * K[j],
+                 "D_A_s2_rad2": d[j], "D_Nm_s2_rad2": d[j] * K[j],
                  "ct_pct_per_C": 100 * ct[j], "cb_pct_per_C": 100 * cb[j],
                  "gain_tmom": float(self.g[j].detach()), "offset_A": float(self.o[j].detach())} for j in range(6)]
 
 
 def train_pi(name, xtr, ptr, ytr, ys, priors, epochs, seed):
-    backbone, lam = PI_CFG[name]
+    backbone, lam, quad = PI_CFG[name]
     torch.manual_seed(seed)
     np.random.seed(seed)
     K, tc0, b0 = priors
-    model = PINet(xtr.shape[-1], backbone, tc0, b0, ys).to(DEV)
+    model = PINet(xtr.shape[-1], backbone, tc0, b0, ys, quad).to(DEV)
+    phys_params = [model.tc, model.b, model.ct, model.cb, model.g, model.o] + ([model.d] if quad else [])
     opt = torch.optim.AdamW([
-        {"params": [model.tc, model.b, model.ct, model.cb, model.g, model.o], "lr": 1e-2, "weight_decay": 0.0},
+        {"params": phys_params, "lr": 1e-2, "weight_decay": 0.0},
         {"params": model.net.parameters() if model.net is not None else [], "lr": 2e-3, "weight_decay": 1e-4},
     ])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)

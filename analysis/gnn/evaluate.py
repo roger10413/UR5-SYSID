@@ -305,6 +305,8 @@ def pi_summary(lodo, out):
             row[f"{model}_Tc_Nm"] = g["Tc_Nm"].mean()
             row[f"{model}_Tc_sd"] = g["Tc_Nm"].std()
             row[f"{model}_B_Nm_s_rad"] = g["B_Nm_s_rad"].mean()
+            if "D_Nm_s2_rad2" in g and g["D_Nm_s2_rad2"].notna().any():
+                row[f"{model}_D_Nm_s2_rad2"] = g["D_Nm_s2_rad2"].mean()
             row[f"{model}_ct_pct_C"] = g["ct_pct_per_C"].mean()
             row[f"{model}_cb_pct_C"] = g["cb_pct_per_C"].mean()
             row[f"{model}_gain"] = g["gain_tmom"].mean()
@@ -312,8 +314,8 @@ def pi_summary(lodo, out):
     T = pd.DataFrame(rows)
     T.to_csv(out / "pi_params_vs_hi.csv", index=False)
     print("\n== PI 模型學到的物理參數（各測試天、seed 平均）vs hi-v2（30 °C） ==")
-    show = ["joint", "hi_Tc30_Nm", "hi_B30_Nm_s_rad"] + [c for c in T.columns if c.endswith(("_Tc_Nm", "_B_Nm_s_rad"))
-                                                         and not c.startswith("hi")]
+    show = ["joint", "hi_Tc30_Nm", "hi_B30_Nm_s_rad"] + [
+        c for c in T.columns if c.endswith(("_Tc_Nm", "_B_Nm_s_rad", "_D_Nm_s2_rad2")) and not c.startswith("hi")]
     print(T[show].round(2).to_string(index=False))
     print("\n溫度係數（%/°C）與 target_moment 增益：")
     print(T[["joint"] + [c for c in T.columns if c.endswith(("_ct_pct_C", "_cb_pct_C", "_gain"))]]
@@ -322,8 +324,9 @@ def pi_summary(lodo, out):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    models = sorted(pp["model"].unique())
-    marks = ["o", "s", "^", "D", "v", "P"]
+    # λ = 0 時網路會吃掉摩擦、物理參數不可辨識，圖上不畫（數字仍在 CSV）
+    models = sorted(m for m in pp["model"].unique() if not m.endswith("-l0"))
+    marks = ["o", "s", "^", "D", "v", "P", "X", "<", ">", "h"]
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     for ax, (col, hcol, lab) in zip(axes, (("Tc_Nm", "Tc_30", "Coulomb Tc [N m]"),
                                            ("B_Nm_s_rad", "B_30", "viscous B [N m s/rad]"))):
