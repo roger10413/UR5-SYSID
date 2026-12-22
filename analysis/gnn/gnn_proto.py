@@ -18,6 +18,7 @@
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import pandas as pd
 import torch
 from torch import nn
 
-ROOT = Path(r"F:\cluade_code\ur5")
+ROOT = Path(os.environ.get("UR5_DATA_ROOT", r"F:\cluade_code\ur5"))   # Colab 上設成雲端硬碟裡的資料夾
 MOVE_EPS = 0.003            # rad/s，|target_qd| 大於這個才算在動
 ALPHAS = (2, 5, 10, 20, 30)  # 模擬的摩擦變化 %
 THR_K = 3.0

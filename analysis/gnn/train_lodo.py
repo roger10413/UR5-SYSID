@@ -18,8 +18,10 @@
 
 電流本身不當輸入，所以某一軸的電流變化只會出現在那一軸的殘差（所有模型都一樣）。
 
-用法：python analysis/gnn/train_lodo.py [dataset.npz] [--epochs 30] [--seeds 2] [--threads 8] [--models a,b]
-輸出：F:/cluade_code/ur5/gnn/lodo_<時間戳>/preds.npz、train_log.csv、meta.json
+用法：python analysis/gnn/train_lodo.py [dataset.npz] [--epochs 30] [--seeds 2] [--threads 8] [--models a,b] [--device auto]
+輸出：<資料根目錄>/gnn/lodo_<時間戳>/preds.npz、train_log.csv、meta.json
+資料根目錄預設 F:/cluade_code/ur5，環境變數 UR5_DATA_ROOT 可改（Colab 上指到雲端硬碟）；
+要有 gnn/dataset_*.npz 與 health/health_*/health_record.csv。
 """
 import argparse
 import json
@@ -36,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gnn_proto as gp  # noqa: E402  只用它的 Scaler、NodeNet、FullMLP、linear_fit_predict、latest、MOVE_EPS、CHAIN
 
 ROOT = gp.ROOT
+DEV = torch.device("cpu")      # main() 依 --device 設定（Colab 上用 cuda）
 # 名稱: (模型家族, 給 target_moment, 給溫度)
 MODELS = {
     "linear+phys": ("linear", True, True),
@@ -109,14 +112,14 @@ def train(family, xtr, ytr, epochs, seed):
     """和 gnn_proto.train_torch 相同的訓練設定（AdamW 2e-3、cosine、batch 1024、MSE）。"""
     torch.manual_seed(seed)
     np.random.seed(seed)
-    model = build(family, xtr.shape[-1])
+    model = build(family, xtr.shape[-1]).to(DEV)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)
-    xt, yt = torch.from_numpy(xtr), torch.from_numpy(ytr)
+    xt, yt = torch.from_numpy(xtr).to(DEV), torch.from_numpy(ytr).to(DEV)
     n, bs = len(xt), 1024
     tot = float("nan")
     for _ in range(epochs):
-        perm = torch.randperm(n)
+        perm = torch.randperm(n, device=DEV)
         tot = 0.0
         model.train()
         for i in range(0, n, bs):
@@ -130,6 +133,12 @@ def train(family, xtr, ytr, epochs, seed):
         tot /= n
     model.eval()
     return model, tot
+
+
+def predict(model, x):
+    with torch.no_grad():
+        return torch.cat([model(torch.from_numpy(x[i:i + 8192]).to(DEV)).cpu()
+                          for i in range(0, len(x), 8192)]).numpy()
 
 
 def health_priors():
@@ -189,7 +198,7 @@ class PINet(nn.Module):
         return phys, r
 
     def params_table(self, K):
-        tc, b, ct, cb = (t.detach().numpy() for t in self.coefs())
+        tc, b, ct, cb = (t.detach().cpu().numpy() for t in self.coefs())
         return [{"joint": j, "Tc_A": tc[j], "B_A_s_rad": b[j], "Tc_Nm": tc[j] * K[j], "B_Nm_s_rad": b[j] * K[j],
                  "ct_pct_per_C": 100 * ct[j], "cb_pct_per_C": 100 * cb[j],
                  "gain_tmom": float(self.g[j].detach()), "offset_A": float(self.o[j].detach())} for j in range(6)]
@@ -200,18 +209,19 @@ def train_pi(name, xtr, ptr, ytr, ys, priors, epochs, seed):
     torch.manual_seed(seed)
     np.random.seed(seed)
     K, tc0, b0 = priors
-    model = PINet(xtr.shape[-1], backbone, tc0, b0, ys)
+    model = PINet(xtr.shape[-1], backbone, tc0, b0, ys).to(DEV)
     opt = torch.optim.AdamW([
         {"params": [model.tc, model.b, model.ct, model.cb, model.g, model.o], "lr": 1e-2, "weight_decay": 0.0},
         {"params": model.net.parameters() if model.net is not None else [], "lr": 2e-3, "weight_decay": 1e-4},
     ])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)
-    xt, pt, yt = torch.from_numpy(xtr), torch.from_numpy(ptr), torch.from_numpy(ytr.astype(np.float32))
+    xt, pt = torch.from_numpy(xtr).to(DEV), torch.from_numpy(ptr).to(DEV)
+    yt = torch.from_numpy(ytr.astype(np.float32)).to(DEV)
     yst = model.ys
     n, bs = len(xt), 1024
     tot = float("nan")
     for _ in range(epochs):
-        perm = torch.randperm(n)
+        perm = torch.randperm(n, device=DEV)
         tot = 0.0
         model.train()
         for i in range(0, n, bs):
@@ -233,8 +243,8 @@ def predict_pi(model, x, p):
     with torch.no_grad():
         out = []
         for i in range(0, len(x), 8192):
-            phys, r = model(torch.from_numpy(x[i:i + 8192]), torch.from_numpy(p[i:i + 8192]))
-            out.append((phys + r).numpy())
+            phys, r = model(torch.from_numpy(x[i:i + 8192]).to(DEV), torch.from_numpy(p[i:i + 8192]).to(DEV))
+            out.append((phys + r).cpu().numpy())
         return np.concatenate(out)
 
 
@@ -247,8 +257,13 @@ def main():
     ap.add_argument("--models", default=",".join(MODELS))
     ap.add_argument("--into", help="把預測加進這個既有的 lodo 資料夾（同一份資料集），不另開新資料夾")
     ap.add_argument("--outdir", help="新資料夾建在這裡（預設 F:/cluade_code/ur5/gnn/；試跑時指到暫存資料夾）")
+    ap.add_argument("--device", default="auto", help="auto（有 GPU 就用）、cpu、cuda")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
+    global DEV
+    DEV = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available()
+                       else "cpu" if args.device == "auto" else args.device)
+    print(f"裝置：{DEV}" + (f"（{torch.cuda.get_device_name(0)}）" if DEV.type == "cuda" else ""), flush=True)
     names = [m for m in args.models.split(",") if m]
     bad = [m for m in names if m not in MODELS]
     if bad:
@@ -310,7 +325,7 @@ def main():
                     xtr, xte = sc.x(cont[tr], sgn[tr]), sc.x(cont[te], sgn[te])
                     ytr = ((Y[tr] - sc.ym) / sc.ys).astype(np.float32)
                     model, loss = train(family, xtr, ytr, args.epochs, seed)
-                    P[te] = gp.predict_torch(model, xte) * sc.ys + sc.ym
+                    P[te] = predict(model, xte) * sc.ys + sc.ym
                 dt = time.time() - t0
                 log.append({"seed": seed, "model": name, "test_day": test_day, "train_loss": loss, "sec": dt})
                 print(f"seed {seed} {name:17s} 測試 {test_day} 訓練損失 {loss:.4f} {dt:6.1f} 秒", flush=True)

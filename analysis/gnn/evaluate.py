@@ -20,6 +20,7 @@
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -31,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import arm_model as am  # noqa: E402  只用 DH 參數、連桿重心
 
-ROOT = Path(r"F:\cluade_code\ur5")
+ROOT = Path(os.environ.get("UR5_DATA_ROOT", r"F:\cluade_code\ur5"))
 THR = 3.0
 ALPHAS = (2, 5, 10, 20, 30)
 MASSES = (0.2, 0.5, 1.0)
@@ -140,7 +141,10 @@ def main():
 
     lodo = Path(args.lodo) if args.lodo else sorted((ROOT / "gnn").glob("lodo_*"))[-1]
     meta = json.loads((lodo / "meta.json").read_text(encoding="utf-8"))
-    d = np.load(meta["dataset"], allow_pickle=False)
+    ds = Path(meta["dataset"])
+    if not ds.exists():                    # 在 Colab 訓練、回本機評估：路徑不同，用同名檔
+        ds = ROOT / "gnn" / Path(meta["dataset"].replace("\\", "/")).name
+    d = np.load(ds, allow_pickle=False)
     X, Y, C = d["X"], d["Y"].astype(np.float64), d["check"]
     checks = pd.DataFrame(json.loads(str(d["checks"])))
     P = np.load(lodo / "preds.npz")
