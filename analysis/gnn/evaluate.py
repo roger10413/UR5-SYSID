@@ -12,6 +12,9 @@
 - 綁重物：在某一節連桿的重心（UR 官方 DH 參數）綁 m kg，照每一筆的實際姿態算多出的重力力矩，
   ÷ k_axis 換成電流，算出各軸 s_load 的變化；任一軸 |z| > 3 算偵測到；
   定位：對每個候選位置用最小平方配一個質量（≥ 0），殘差最小的就是判定位置。
+- 低速磨耗：某一軸摩擦增加 α%·g(v)，g(v) = exp(−(|v|/v_s)^1.3)（Bittencourt 2011 的形狀），v_s 掃
+  inf（＝上面的均勻增加）、0.76（論文換算到關節側）、0.2、0.05（後兩個是敏感度分析）；
+  統計量用全速度平均的 s_fric，以及只取 |target_qd| ≤ 0.03 的 s_fric_lo（門檻一樣用其他天的 RMS）。
 - 溫度：暖機每一批的 s_fric 對該批平均溫度的斜率（%/°C），給溫度和不給溫度的模型比較。
 
 用法：python analysis/gnn/evaluate.py [lodo 資料夾]（預設最新的 lodo_*）
@@ -45,6 +48,13 @@ LOAD_SITES = {
     "flange": (6, am.TOOL_COG),
 }
 KINDS = ("SIX", "PICK", "WARMUP")
+# 低速磨耗（Bittencourt 2011 的形狀）：某一軸在速度 v 的摩擦增加量 = α% × g(v)，g(v) = exp(−(|v|/v_s)^1.3)，
+# v = |target_qd|（關節側）。α 定義成速度趨近 0 時的增加量（% 庫倫摩擦電流）。
+# v_s = inf 就是「每個速度加一樣多」（對照）；0.76 是論文 77 rad/s（馬達側）÷ 減速比 101 的換算；
+# 0.2、0.05 不是文獻值，是「假如磨耗比論文更集中在低速」的敏感度分析。
+WEAR_VS = (math.inf, 0.76, 0.2, 0.05)
+WEAR_SHAPE = 1.3
+LOW_V = 0.03          # 低速統計量 s_fric_lo 只取 0 < |target_qd| ≤ LOW_V 的窗口
 
 
 # ---------------------------------------------------------------- 物理
@@ -106,7 +116,35 @@ def health_constants():
 
 
 # ---------------------------------------------------------------- 統計量
-def check_stats(res, C, sgn, moving, F, checks, model, seed, temp):
+def wear_gain(v, vs):
+    """低速磨耗的速度形狀 g(v)：v → 0 時 1；v_s = inf 時處處 1。"""
+    if math.isinf(vs):
+        return np.ones_like(v)
+    return np.exp(-(np.abs(v) / vs) ** WEAR_SHAPE)
+
+
+def vs_tag(vs):
+    return "inf" if math.isinf(vs) else f"{vs:g}"
+
+
+def wear_means(tqd, C, moving):
+    """每個檢查單位、每軸：在動窗口（全部、低速）的 mean g(v)。和模型無關，算一次。"""
+    low = moving & (np.abs(tqd) <= LOW_V)
+    out = {}
+    for ci in np.unique(C):
+        m = C == ci
+        for j in range(6):
+            mv, ml = m & moving[:, j], m & low[:, j]
+            row = {"n_low": int(ml.sum())}
+            for vs in WEAR_VS:
+                t = vs_tag(vs)
+                row[f"g_{t}"] = float(wear_gain(tqd[mv, j], vs).mean()) if mv.any() else np.nan
+                row[f"glo_{t}"] = float(wear_gain(tqd[ml, j], vs).mean()) if ml.any() else np.nan
+            out[(int(ci), j)] = row
+    return out, low
+
+
+def check_stats(res, C, sgn, moving, F, checks, model, seed, temp, low=None, wm=None):
     rows = []
     for ci in np.unique(C):
         m = C == ci
@@ -114,10 +152,16 @@ def check_stats(res, C, sgn, moving, F, checks, model, seed, temp):
             mv = m & moving[:, j]
             nmv = int(mv.sum())
             s_f = np.mean(res[mv, j] * sgn[mv, j]) if nmv >= MIN_MOVING else np.nan
-            rows.append({"model": model, "seed": seed, "check": int(ci), "day": checks.at[ci, "day"],
-                         "kind": checks.at[ci, "kind"], "run": checks.at[ci, "run"], "file": checks.at[ci, "file"],
-                         "joint": j, "s_fric": 100 * s_f / F[j], "s_load": 100 * np.mean(res[m, j]) / F[j],
-                         "temp": float(np.mean(temp[m, j])), "n_moving": nmv})
+            row = {"model": model, "seed": seed, "check": int(ci), "day": checks.at[ci, "day"],
+                   "kind": checks.at[ci, "kind"], "run": checks.at[ci, "run"], "file": checks.at[ci, "file"],
+                   "joint": j, "s_fric": 100 * s_f / F[j], "s_load": 100 * np.mean(res[m, j]) / F[j],
+                   "temp": float(np.mean(temp[m, j])), "n_moving": nmv}
+            if low is not None:
+                ml = m & low[:, j]
+                s_lo = np.mean(res[ml, j] * sgn[ml, j]) if ml.sum() >= MIN_MOVING else np.nan
+                row["s_fric_lo"] = 100 * s_lo / F[j]
+                row.update(wm[(int(ci), j)])
+            rows.append(row)
     return rows
 
 
@@ -160,6 +204,7 @@ def main():
     sgn = np.sign(tqd) * moving
     temp = X[..., 4]
     kind_of = checks["kind"].to_numpy()[C]
+    wm, low = wear_means(tqd, C, moving)
 
     # 綁 1 kg 在各位置時，每個檢查單位、每軸 s_load 的變化（%F）
     frames = fk_batch(X[..., 0].astype(np.float64))
@@ -181,11 +226,12 @@ def main():
                     rm = np.sqrt(np.mean(res[mk, j] ** 2))
                     rmse_rows.append({"model": model, "seed": int(seed), "kind": kind, "joint": j,
                                       "rmse_pctF": 100 * rm / F[j]})
-        stat_rows += check_stats(res, C, sgn, moving, F, checks, model, int(seed), temp)
+        stat_rows += check_stats(res, C, sgn, moving, F, checks, model, int(seed), temp, low, wm)
     R = pd.DataFrame(rmse_rows)
     S = pd.DataFrame(stat_rows)
     out_of_day_rms(S, "s_fric")
     out_of_day_rms(S, "s_load")
+    out_of_day_rms(S, "s_fric_lo")
     S["z_fric"] = S["s_fric"] / S["rms_s_fric"]
     S["z_load"] = S["s_load"] / S["rms_s_load"]
     R.to_csv(out / "pred_rmse.csv", index=False)
@@ -227,6 +273,12 @@ def main():
                                 "detect": det / tot, "localize": hit / tot, "n": tot})
     FR = pd.DataFrame(fr_rows)
     FR.to_csv(out / "friction_fault.csv", index=False)
+
+    # 模擬低速磨耗：某一軸摩擦增加 α%·g(v)；統計量是全速度平均時 s_fric 加 α·mean g，
+    # 只取低速窗口時 s_fric_lo 加 α·mean_low g（門檻同樣用其他天的 RMS）
+    WR, WM = wear_fault(S)
+    WR.to_csv(out / "friction_wear.csv", index=False)
+    WM.to_csv(out / "friction_wear_mdc.csv", index=False)
 
     # 模擬綁重物
     sites = list(LOAD_SITES)
@@ -283,9 +335,113 @@ def main():
     TE.to_csv(out / "temp_effect.csv", index=False)
 
     summarize(R, S, FA, FR, LD, SIG, TE)
+    wear_summary(S, WR, WM)
     plot(S, FR, LD, out)
+    plot_wear(WM, out)
     pi_summary(lodo, out)
     print(f"\n輸出：{out}")
+
+
+WEAR_STATS = (("all", "s_fric", "g_"), ("low", "s_fric_lo", "glo_"))
+
+
+def wear_fault(S):
+    """低速磨耗模擬。回傳（偵測／定位比例, 每個檢查單位每軸的最小可偵測 α = 3·RMS ÷ mean g 的平均）。"""
+    rows, mrows = [], []
+    for (model, seed, kind), g in S.groupby(["model", "seed", "kind"]):
+        for stat, col, gp in WEAR_STATS:
+            s = g.pivot_table(index="check", columns="joint", values=col)
+            r = g.pivot_table(index="check", columns="joint", values=f"rms_{col}")
+            for vs in WEAR_VS:
+                t = vs_tag(vs)
+                G = g.pivot_table(index="check", columns="joint", values=f"{gp}{t}")
+                idx = s.index.intersection(r.index).intersection(G.index)
+                if not len(idx) or s.shape[1] < 6 or r.shape[1] < 6 or G.shape[1] < 6:
+                    continue
+                sv, rv, gv = s.loc[idx].to_numpy(), r.loc[idx].to_numpy(), G.loc[idx].to_numpy()
+                ok = np.isfinite(sv).all(1) & np.isfinite(rv).all(1) & np.isfinite(gv).all(1)
+                sv, rv, gv = sv[ok], rv[ok], gv[ok]
+                if not len(sv):
+                    continue
+                mdc = THR * rv / gv
+                for j in range(6):
+                    mrows.append({"model": model, "seed": seed, "kind": kind, "stat": stat, "v_s": t,
+                                  "joint": j, "mean_g": float(gv[:, j].mean()), "mdc_pct": float(mdc[:, j].mean()),
+                                  "n": len(sv)})
+                for a in ALPHAS:
+                    det = hit = tot = 0
+                    for sc, rc, gc in zip(sv, rv, gv):
+                        for k in range(6):
+                            v = sc.copy()
+                            v[k] += a * gc[k]
+                            z = np.abs(v / rc)
+                            dk = z[k] > THR
+                            det += dk
+                            hit += dk and int(np.argmax(z)) == k
+                            tot += 1
+                    rows.append({"model": model, "seed": seed, "kind": kind, "stat": stat, "v_s": t,
+                                 "alpha_pct": a, "detect": det / tot, "localize": hit / tot, "n": tot})
+    return pd.DataFrame(rows), pd.DataFrame(mrows)
+
+
+def wear_summary(S, WR, WM):
+    if not len(WM):
+        return
+    first = S[S["model"] == S["model"].iloc[0]]
+    first = first[first["seed"] == first["seed"].iloc[0]]
+    gcols = [c for c in first.columns if c.startswith(("g_", "glo_"))]
+    print(f"\n== 低速磨耗：各動作在動窗口的 mean g(v)（全部 g_、|qd| ≤ {LOW_V} 的 glo_），檢查單位與軸平均 ==")
+    print(first.groupby("kind")[gcols + ["n_low", "n_moving"]].mean().round(3).to_string())
+    print("\n== 低速磨耗：最小可偵測 α（% 庫倫摩擦電流，速度 → 0 時的增加量），六軸平均 ==")
+    t = WM.groupby(["kind", "stat", "model", "v_s"])["mdc_pct"].mean().unstack("v_s")
+    print(t[[vs_tag(v) for v in WEAR_VS if vs_tag(v) in t.columns]].round(1).to_string())
+    print("\n== 低速磨耗：α = 5、10 % 時偵測到而且指對軸的比例 ==")
+    w = WR[WR["alpha_pct"].isin([5, 10])]
+    t = w.groupby(["kind", "stat", "model", "alpha_pct", "v_s"])["localize"].mean().unstack("v_s")
+    print(t[[vs_tag(v) for v in WEAR_VS if vs_tag(v) in t.columns]].round(2).to_string())
+
+
+WEAR_PLOT_MODELS = ("linear+phys", "indep+phys", "gnn+phys", "gat+phys", "pigat-l0", "pigat-l1")
+
+
+def plot_wear(WM, out):
+    """圖：最小可偵測 α 對 v_s；列 = 動作（SIX、WARMUP），欄 = 統計量（全速度平均、只取低速）。"""
+    if not len(WM):
+        return
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    tags = [vs_tag(v) for v in WEAR_VS]
+    models = [m for m in WEAR_PLOT_MODELS if m in set(WM["model"])] or sorted(set(WM["model"]))[:6]
+    markers = ["o", "s", "^", "D", "v", "P", "X", "*"]
+    kinds = [k for k in ("SIX", "WARMUP") if k in set(WM["kind"])]
+    fig, axes = plt.subplots(len(kinds), 2, figsize=(13, 4.5 * len(kinds)), squeeze=False, sharex=True)
+    for i, kind in enumerate(kinds):
+        for c, (stat, _, _) in enumerate(WEAR_STATS):
+            ax = axes[i, c]
+            for mi, m in enumerate(models):
+                g = WM[(WM.kind == kind) & (WM.stat == stat) & (WM.model == m)]
+                if not len(g):
+                    continue
+                # 六軸平均；誤差棒 = 兩個 seed 的範圍
+                per_seed = g.groupby(["seed", "v_s"])["mdc_pct"].mean().unstack("v_s")
+                per_seed = per_seed[[t for t in tags if t in per_seed.columns]]
+                xs = [tags.index(t) for t in per_seed.columns]
+                mean = per_seed.mean().to_numpy()
+                lo, hi = mean - per_seed.min().to_numpy(), per_seed.max().to_numpy() - mean
+                ax.errorbar(xs, mean, yerr=[lo, hi], marker=markers[mi], capsize=3, label=m)
+            ax.set_title(f"{kind}, {'all moving windows' if stat == 'all' else f'|qd| <= {LOW_V} rad/s only'}")
+            ax.set_xticks(range(len(tags)))
+            ax.set_xticklabels(["uniform (inf)", "0.76 (paper)", "0.2", "0.05"])
+            ax.set_ylabel("min. detectable wear alpha (% Coulomb current at v->0)")
+            ax.grid(alpha=0.3)
+            if i == len(kinds) - 1:
+                ax.set_xlabel("wear characteristic speed v_s [rad/s, joint side]")
+    axes[0, 0].legend(fontsize=9)
+    fig.suptitle("Low-speed wear (Bittencourt 2011 shape): six-joint mean, error bar = seed range")
+    fig.tight_layout()
+    fig.savefig(out / "fig_wear_mdc.png", dpi=130)
+    plt.close(fig)
 
 
 def pi_summary(lodo, out):
