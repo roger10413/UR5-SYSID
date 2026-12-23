@@ -430,6 +430,10 @@ def plot_wear(WM, out):
                 mean = per_seed.mean().to_numpy()
                 lo, hi = mean - per_seed.min().to_numpy(), per_seed.max().to_numpy() - mean
                 ax.errorbar(xs, mean, yerr=[lo, hi], marker=markers[mi], capsize=3, label=m)
+            ys = WM[(WM.kind == kind) & (WM.stat == stat) & WM.model.isin(models)]
+            ys = ys.groupby(["model", "seed", "v_s"])["mdc_pct"].mean()
+            if len(ys) and ys.min() > 0 and ys.max() / ys.min() > 10:   # 線性模型在暖機低速窗口大很多：改對數軸
+                ax.set_yscale("log")
             ax.set_title(f"{kind}, {'all moving windows' if stat == 'all' else f'|qd| <= {LOW_V} rad/s only'}")
             ax.set_xticks(range(len(tags)))
             ax.set_xticklabels(["uniform (inf)", "0.76 (paper)", "0.2", "0.05"])
