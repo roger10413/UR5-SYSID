@@ -631,7 +631,7 @@ def summary_lines(rows, daily, base, fits, info):
     return L
 
 
-COL = dict(ink="#191919", ink2="#666666", grid="#e6e6e6", band="#efefef", series="#257de0", crit="#dc3c3d",
+COL = dict(ink="#191919", ink2="#666666", grid="#e6e6e6", band="#d2d2d2", series="#257de0", crit="#dc3c3d",
            ramp=("#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac",
                  "#0f4a96", "#0e3d7e"))
 
@@ -716,7 +716,7 @@ def plot_trend(sk, rows, daily, base, out_png):
         if xs:
             pad = timedelta(days=max(2, (xs[-1] - xs[0]).days * 0.08))
             ax.set_xlim(xs[0] - pad, xs[-1] + pad)
-        if len(xs) > 8:
+        if len(xs) > 8 or any((b - a).days < 0.18 * (xs[-1] - xs[0]).days for a, b in zip(xs, xs[1:])):   # 日期太近，字會疊在一起
             ax.tick_params(axis="x", labelrotation=45)
     order = ["各次", "每天（平均 ± 標準誤）", "基準平均", "± MDC", "± MDC 下限（基準不到 3 天）", "超出 MDC"]
     keys = [k for k in order if k in leg]
