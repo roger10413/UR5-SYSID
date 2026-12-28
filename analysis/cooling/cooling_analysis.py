@@ -14,6 +14,7 @@ B、Tc 取自 warmup QUICK（0.05～0.20 rad/s 回歸）；τ_f 取自 ident MID
 同時從當天每一次暖機 FULL 擬合 k，和冷卻算出來的對照。
 
 用法：python analysis/cooling/cooling_analysis.py --day 1224 [--root F:/cluade_code/ur5]
+      當天次數不同就用 --labels 依時間順序指定，例如 1228 的 P1 做了兩輪：--labels P0a,P0b,P1,P1b,P2a,P2b
 輸出：<root>/data_<day>/analysis/cooling_<時間戳>/cooling_result.csv、cooling_vs_temperature.png
 """
 import argparse
@@ -31,6 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import constvel_fit as cf  # noqa: E402
 
 LABELS = ["P0a", "P0b", "P1", "P2a", "P2b"]
+KNOWN = ["P0a", "P0b", "P1", "P1b", "P2a", "P2b"]
 SPEEDS = [0.02, 0.05, 0.12]
 TREF = 30.0
 # 健康指標 hi-v2 現用的係數（%/°C），只拿來對照
@@ -97,16 +99,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--day", required=True)
     ap.add_argument("--root", default=r"F:\cluade_code\ur5")
+    ap.add_argument("--labels", default=",".join(LABELS), help="依時間順序的短量測名稱，逗號分隔")
     a = ap.parse_args()
+    labels = a.labels.split(",")
+    if len(set(labels)) != len(labels) or not set(labels) <= set(KNOWN) or not {"P0a", "P0b"} <= set(labels):
+        raise SystemExit(f"--labels 不能重複、必須有 P0a 和 P0b，且只能用 {', '.join(KNOWN)}")
     day_dir = os.path.join(a.root, f"data_{a.day}")
     pairs = find_pairs(day_dir)
-    if len(pairs) > len(LABELS):
-        raise SystemExit(f"找到 {len(pairs)} 次短量測，超過 {len(LABELS)} 次")
+    if len(pairs) > len(labels):
+        raise SystemExit(f"找到 {len(pairs)} 次短量測，超過 {len(labels)} 次")
 
     with ProcessPoolExecutor(max_workers=len(pairs)) as ex:
         levels = list(ex.map(friction_levels, [csv for csv, _ in pairs]))
     P = {}
-    for lab, (csv, q), tf in zip(LABELS, pairs, levels):
+    for lab, (csv, q), tf in zip(labels, pairs, levels):
         h = load_history(q)[0]
         P[lab] = {"T": np.array(h["T"], float), "B": np.array(h["B"], float), "Tc": np.array(h["Tc"], float),
                   **{f"tauf_{v}": tf[:, i] for i, v in enumerate(SPEEDS)}}
@@ -114,7 +120,7 @@ def main():
     P["P0"] = {k: (P["P0a"][k] + P["P0b"][k]) / 2 for k in P["P0a"]}
 
     items = ["B", "Tc"] + [f"tauf_{v}" for v in SPEEDS]
-    comps = [c for c in (("P0b", "P0a"), ("P1", "P0"), ("P2a", "P1"), ("P2b", "P1"), ("P2b", "P2a"))
+    comps = [c for c in (("P0b", "P0a"), ("P1", "P0"), ("P1b", "P1"), ("P2a", "P1"), ("P2b", "P1"), ("P2b", "P2a"))
              if c[0] in P and c[1] in P]
     rows = []
     for new, old in comps:
@@ -159,7 +165,7 @@ def plot(P, warm, path):
     import matplotlib.pyplot as plt
     plt.rcParams["font.sans-serif"] = ["Microsoft JhengHei"]
     plt.rcParams["axes.unicode_minus"] = False
-    style = {"P0a": ("#2a6fbb", "o"), "P0b": ("#2a6fbb", "o"), "P1": ("#d9822b", "s"),
+    style = {"P0a": ("#2a6fbb", "o"), "P0b": ("#2a6fbb", "o"), "P1": ("#d9822b", "s"), "P1b": ("#d9822b", "D"),
              "P2a": ("#1b998b", "^"), "P2b": ("#1b998b", "v")}
     grey = ["#c4c4c4", "#8a8a8a", "#5e5e5e"]
     fig, ax = plt.subplots(2, 3, figsize=(12, 7), sharex="col")
@@ -169,7 +175,7 @@ def plot(P, warm, path):
             for i, (w, d) in enumerate(warm.items()):
                 q.plot(d["T"][:, j], d[it][:, j], ".", ms=5, color=grey[i % 3],
                        label=f"暖機 {w[-6:-4]}:{w[-4:-2]}")
-            for lab in LABELS:
+            for lab in KNOWN:
                 if lab in P:
                     c, m = style[lab]
                     q.plot(P[lab]["T"][j], P[lab][it][j], m, ms=9, color=c, mec="k", mew=0.6, label=lab)
