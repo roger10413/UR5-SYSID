@@ -691,12 +691,9 @@ def plot_trend(sk, rows, daily, base, out_png):
                 leg.setdefault("各次", h_run)
             out = [m for m in (b["monitored"] if b else []) if m["out"] and judged]
             if out:
-                h_out, = ax.plot([date.fromisoformat(m["day"]) for m in out], [m["value"] for m in out], "X", ms=11,
-                                 color=COL["crit"], zorder=5)
+                h_out, = ax.plot([date.fromisoformat(m["day"]) for m in out], [m["value"] for m in out], "o", ms=10,
+                                 color=COL["crit"], mec="white", mew=1.5, zorder=5)
                 leg.setdefault("超出 MDC", h_out)
-                for m in out:
-                    ax.annotate("超出", (date.fromisoformat(m["day"]), m["value"]), textcoords="offset points",
-                                xytext=(6, 6), fontsize=9, color=COL["ink"])
             vals = [d["value"] for d in dd] + ([b["mean"] - b["mdc"], b["mean"] + b["mdc"]]
                                                if b and math.isfinite(b["mdc"]) else [])
             if vals:
