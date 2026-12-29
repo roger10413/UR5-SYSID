@@ -4,7 +4,7 @@
 
 圖 1：冷卻測試，Tc、B 對關節溫度（J0～J2），灰點是當天兩次暖機
 圖 2：暖機每一批的 Tc（J1、J2），看兩個水準之間的跳動
-圖 3：冷的六軸 FULL 對 FULL #1，各速度的總摩擦 τ_f 差多少（J0～J2）
+圖 3：冷的六軸 FULL 對 FULL #1，各速度的總摩擦 τ_f 差多少（J0～J2），兩趟分開畫
 健康指標趨勢圖（圖 4）由 health_index.py --baseline-until 20261217 產生，這裡只複製過來改檔名。
 
 用法：python analysis/1224/report_figs_1230.py [--root F:/cluade_code/ur5]
@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 
 import matplotlib
@@ -87,31 +88,50 @@ def fig2(full, out):
     plt.close(fig)
 
 
-def fig3(rec, out):
-    a, b = (rec[rec.time == t].set_index("joint") for t in ("09:33:20", "13:49:36"))
-    fig, ax = plt.subplots(1, 3, figsize=(13, 4.6), sharey=True)
+def two_passes(path):
+    """一次六軸定速 FULL 的 J0～J2：每個速度第 1 趟（慢→快）、第 2 趟（快→慢）的總摩擦 τ_f = (τ+ − τ−)/2，回傳 [軸, 速度, 趟]。"""
+    for d in ("health", "lib"):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), d))
+    import health_index as h
+    arr, win = h.load_arrays(path), h.cf.window_bounds(h.cf.SIX_POSE_DEG)
+    out = np.full((3, len(SPEEDS), 2), np.nan)
     for j in range(3):
-        x1 = np.array([a.loc[j, f"tauf_{v}"] for v in SPEEDS])
-        x2 = np.array([b.loc[j, f"tauf_{v}"] for v in SPEEDS])
-        s1 = np.array([a.loc[j, f"se_tauf_{v}"] for v in SPEEDS])
-        s2 = np.array([b.loc[j, f"se_tauf_{v}"] for v in SPEEDS])
-        y = 100 * (x2 / x1 - 1)
-        e = 100 * x2 / x1 * np.hypot(s1 / x1, s2 / x2)
+        segs = h.plateau_segments(arr, j, h.CURVE_SPEEDS, *win[j], h.cf.K_AXIS[j])
+        for i, v in enumerate(SPEEDS):
+            p, n = ([s["tau"] for s in sorted(segs, key=lambda s: s["t0"]) if s["d"] == d and abs(s["v"] - v) < 1e-9]
+                    for d in (1, -1))
+            if len(p) != 2 or len(n) != 2:
+                raise SystemExit(f"{path} J{j} {v} rad/s：正轉 {len(p)} 段、反轉 {len(n)} 段，應該各 2 段")
+            out[j, i] = (np.array(p) - np.array(n)) / 2
+    return out
+
+
+def fig3(rec, out):
+    """每個速度只有兩趟，不畫誤差棒，直接畫出兩趟：同一趟的冷、熱相比（兩次的升降速順序相同）。"""
+    a, b = (rec[rec.time == t].set_index("joint") for t in ("09:33:20", "13:49:36"))
+    with ProcessPoolExecutor(2) as ex:
+        hot, cold = ex.map(two_passes, (a.loc[0, "csv_path"], b.loc[0, "csv_path"]))
+    fig, ax = plt.subplots(1, 3, figsize=(13, 4.9), sharey=True)
+    for j in range(3):
+        y = 100 * (cold[j].mean(axis=1) / hot[j].mean(axis=1) - 1)
+        each = 100 * (cold[j] / hot[j] - 1)
         q = ax[j]
         q.axhline(0, color="k", lw=0.8)
-        q.errorbar(SPEEDS, y, e, fmt="o-", ms=6, lw=1.2, capsize=3, color="#1b998b")
+        q.plot(SPEEDS, y, "o-", ms=8, lw=1.8, color="#1b998b", label="平均", zorder=3)
+        q.plot(SPEEDS, each[:, 0], "^", ms=6, mfc="none", mec="#777777", label="第 1 趟（由慢到快）", zorder=4)
+        q.plot(SPEEDS, each[:, 1], "v", ms=6, mfc="none", mec="#d9822b", label="第 2 趟（由快到慢）", zorder=4)
         q.set_xscale("log")
         q.set_xticks([0.005, 0.01, 0.02, 0.05, 0.1, 0.2], ["0.005", "0.01", "0.02", "0.05", "0.1", "0.2"])
         q.minorticks_off()
         q.set_title(f"J{j}（低 {a.loc[j, 'T_fit'] - b.loc[j, 'T_fit']:.1f} °C）", fontsize=13)
         q.set_xlabel("速度 [rad/s]")
         q.grid(alpha=0.3)
-        print(f"圖 3 J{j} " + "  ".join(f"{v}: {p:+.1f}±{u:.1f}%" for v, p, u in zip(SPEEDS, y, e)))
+        print(f"圖 3 J{j} " + "  ".join(f"{v}: {p:+.1f}% ({e[0]:+.1f}, {e[1]:+.1f})" for v, p, e in zip(SPEEDS, y, each)))
     ax[0].set_ylabel("總摩擦 τ_f：冷的比熱的高多少 [%]")
-    fig.tight_layout()
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(os.path.join(out, "w1230_fig3_cold_full_by_speed.png"), dpi=170)
     plt.close(fig)
-
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
@@ -140,7 +160,7 @@ def main():
     print("健康指標：", os.path.basename(h))
     fig3(rec, out)
     shutil.copy(glob.glob(os.path.join(h, "hi_trend_ur52022_*.png"))[0],
-                os.path.join(out, "w1230_fig4_health_trend_day5.png"))
+                os.path.join(out, "w1230_fig4_health_trend.png"))
 
     m, n = full
     print(f"J1 上午 Tc 第 4～17 批 {m['Tc'][3:17, 1].mean():.3f}、第 18 批以後 {m['Tc'][17:, 1].mean():.3f}")
