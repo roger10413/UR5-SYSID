@@ -4,7 +4,7 @@
 
 圖 1：冷卻測試，Tc、B 對關節溫度（J0～J2），灰點是當天兩次暖機
 圖 2：暖機每一批的 Tc（J1、J2），看兩個水準之間的跳動
-圖 3：冷的六軸 FULL 對 FULL #1，各速度的摩擦差多少（J0～J2）
+圖 3：冷的六軸 FULL 對 FULL #1，各速度的總摩擦 τ_f 差多少（J0～J2）
 健康指標趨勢圖（圖 4）由 health_index.py --baseline-until 20261217 產生，這裡只複製過來改檔名。
 
 用法：python analysis/1224/report_figs_1230.py [--root F:/cluade_code/ur5]
@@ -107,7 +107,7 @@ def fig3(rec, out):
         q.set_xlabel("速度 [rad/s]")
         q.grid(alpha=0.3)
         print(f"圖 3 J{j} " + "  ".join(f"{v}: {p:+.1f}±{u:.1f}%" for v, p, u in zip(SPEEDS, y, e)))
-    ax[0].set_ylabel("冷的比熱的高多少 [%]")
+    ax[0].set_ylabel("總摩擦 τ_f：冷的比熱的高多少 [%]")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "w1230_fig3_cold_full_by_speed.png"), dpi=170)
     plt.close(fig)
